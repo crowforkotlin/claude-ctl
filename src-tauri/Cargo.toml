@@ -1,0 +1,19 @@
+[package]
+name = "claude-ctl"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+claude-ctl-core = { path = "../core" }
+reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "~2.13.0", features = [] }
+tauri-plugin-dialog = "2"

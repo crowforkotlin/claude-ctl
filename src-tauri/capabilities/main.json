@@ -1,0 +1,9 @@
+{
+  "identifier": "main-local-config",
+  "description": "The bundled main window can edit selected configuration and provider profiles, and request a gateway model list.",
+  "windows": ["main"],
+  "permissions": [
+    "allow-inspect-config", "allow-choose-project", "allow-reveal-config", "allow-save-config",
+    "allow-provider-address", "allow-change-provider", "allow-apply-provider", "allow-discover-models"
+  ]
+}

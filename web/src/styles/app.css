@@ -1,0 +1,509 @@
+@import "tailwindcss";
+@import "./palettes.css";
+
+/*
+ * The shipped file holds exactly one face at `usWeightClass` 400. Declaring the
+ * range `400 700` makes every request from 400 to 700 match that one face, and
+ * Chromium then never synthesises bold — `font-medium` and `font-semibold`
+ * rendered pixel-identical to body text (measured: same ink/bounding box at
+ * weights 400/500/600/700). A single `400` declaration is the truth: 500 falls
+ * back to the regular face, and 600/700 get real synthetic bold.
+ */
+@font-face {
+  font-family: "ChillRoundM";
+  src: url("/fonts/ChillRoundM-SemiBold.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+/*
+ * Material Design 3 token layer.
+ *
+ * Colour comes from `palettes.css`, which ships one block per palette and tone.
+ * Every component reads the legacy `--color-*` names below, so a palette swap
+ * only has to rewrite `--m3-*` and everything follows.
+ */
+@theme {
+  /*
+   * The page is `background`; cards and inputs sit on `surface`, which is white
+   * on the light teal palette and #131b19 on dark. Containers provide the next
+   * neutral steps for hover, active and nested surfaces.
+   */
+  --color-bg: var(--m3-background);
+  --color-surface: var(--m3-surface);
+  --color-surface-2: var(--m3-surface-container);
+  --color-hover: var(--m3-surface-container-high);
+  --color-active: var(--m3-surface-container-highest);
+  --color-border: var(--m3-outline-variant);
+  --color-border-strong: var(--m3-outline);
+  --color-fg: var(--m3-on-surface);
+  --color-fg-muted: var(--m3-on-surface-variant);
+  --color-fg-subtle: color-mix(in srgb, var(--m3-on-surface-variant) 72%, transparent);
+  --color-accent: var(--m3-primary);
+  --color-accent-hover: color-mix(in srgb, var(--m3-primary) 88%, var(--m3-on-primary));
+  --color-accent-fg: var(--m3-on-primary);
+  --color-accent-soft: var(--m3-primary-container);
+  --color-overlay: color-mix(in srgb, var(--m3-scrim, #000) 32%, transparent);
+  --color-success: var(--m3-primary);
+  --color-warning: #f59e0b;
+  --color-danger: var(--m3-error);
+  --color-success-soft: var(--m3-primary-container);
+  --color-warning-soft: color-mix(in srgb, #f59e0b 16%, var(--m3-surface));
+  --color-danger-soft: var(--m3-error-container);
+  --color-scrollbar-thumb: color-mix(in srgb, var(--m3-outline) 55%, transparent);
+  --color-scrollbar-thumb-hover: var(--m3-outline);
+
+  /* M3 shape scale. */
+  --radius-xs: 4px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 28px;
+
+  /*
+   * Inline technical values (provider IDs, URLs, model IDs, paths, keys,
+   * shortcuts) are labelled `font-mono` at their call sites, but they are still
+   * prose in the user's chosen typeface: the configured family leads so those
+   * values render in the same font as the rest of the UI. True monospace is
+   * `--font-code`, used only by the code editor.
+   *
+   * Both stacks still end with `--font-sans`/the system CJK faces because these
+   * surfaces mix CJK: a bare `monospace` sends those glyphs to the OS CJK font
+   * (Microsoft YaHei on Windows), which reads as a different typeface
+   * mid-sentence.
+   */
+  --font-sans: "ChillRoundM", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Noto Sans CJK SC", sans-serif;
+  --font-mono: var(--font-sans), "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --font-code: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", var(--font-sans), monospace;
+
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-base: 13px;
+  --text-md: 14px;
+  --text-lg: 16px;
+  --text-xl: 22px;
+
+  /*
+   * M3 elevation levels.
+   *
+   * These used `color-mix(in srgb, var(--m3-shadow, #000) …)`, but no palette
+   * defines `--m3-shadow`, so every level resolved through a colour-mix fallback
+   * at paint time. On the software rasterizer used by WebKitGTK that showed up
+   * as 19ms of the 53ms first frame when a 9-card panel opened. Fixed rgba
+   * values are equivalent here (the shadow is always black with alpha) and let
+   * the engine treat the layers as plain bitmaps.
+   */
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.16);
+  --shadow-md: 0 1px 3px rgb(0 0 0 / 0.18), 0 4px 8px -2px rgb(0 0 0 / 0.14);
+  --shadow-lg: 0 2px 6px rgb(0 0 0 / 0.2), 0 12px 24px -6px rgb(0 0 0 / 0.18);
+  --shadow-float: 0 28px 70px -30px rgb(0 0 0 / 0.4), 0 6px 18px -8px rgb(0 0 0 / 0.18);
+
+  /*
+   * M3 motion. The emphasised curves span the full range (0.2/0/0/1 is the
+   * legacy "standard" curve and reads as a snap); three durations map to
+   * short/medium/long as M3 defines them.
+   */
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-emphasized: cubic-bezier(0.2, 0, 0, 1);
+  --ease-emphasized-decel: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --ease-decelerate: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --dur-short: 180ms;
+  --dur-medium: 320ms;
+  --dur-long: 520ms;
+}
+
+@layer base {
+  :root {
+    color-scheme: light;
+    --glass-shine: rgb(255 255 255 / 0.62);
+    --glass-edge: rgb(255 255 255 / 0.55);
+    --glass-strong-top: color-mix(in srgb, var(--m3-surface-container-lowest) 96%, transparent);
+    --glass-strong-bottom: color-mix(in srgb, var(--m3-surface-container-low) 92%, transparent);
+  }
+
+  :root[data-font="system"] {
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Noto Sans CJK SC", sans-serif;
+  }
+
+  :root[data-tone="dark"] {
+    color-scheme: dark;
+    --glass-shine: rgb(255 255 255 / 0.1);
+    --glass-edge: rgb(255 255 255 / 0.08);
+    --glass-strong-top: color-mix(in srgb, var(--m3-surface-container-highest) 94%, transparent);
+    --glass-strong-bottom: color-mix(in srgb, var(--m3-surface-container-high) 92%, transparent);
+    --shadow-float: 0 30px 80px -30px rgb(0 0 0 / 0.65), 0 8px 24px -8px rgb(0 0 0 / 0.35);
+  }
+
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+  }
+
+  body {
+    background: var(--color-bg);
+    color: var(--color-fg);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+
+  option {
+    background-color: var(--color-surface-2);
+    color: var(--color-fg);
+  }
+
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--color-scrollbar-thumb);
+    border-radius: 5px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--color-scrollbar-thumb-hover);
+    background-clip: content-box;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+
+  /*
+   * M3 icons read as rounded and reasonably heavy. Lucide defaults to a 2px
+   * stroke on a 24px grid, which becomes hairline at the 14–16px sizes used
+   * here, so every icon gets a thicker stroke and round joins in one place
+   * instead of per call site.
+   */
+  svg.lucide {
+    stroke-width: 2.15;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  /*
+   * Composite-only transitions, applied globally.
+   *
+   * This used to animate six properties per control, including `box-shadow` and
+   * `border-color`, both of which force a repaint of the element (and its
+   * shadow) every frame. With ~83 controls inside an expanded provider form
+   * that is hundreds of live repaint targets during a scroll. Colour changes
+   * still read as instant-but-soft because `color`/`background-color` are
+   * cheap; the expensive pair is dropped and shadows now appear with the
+   * background rather than easing separately.
+   */
+  button,
+  a,
+  input,
+  select,
+  textarea,
+  [role="button"] {
+    transition:
+      background-color var(--dur-short) var(--ease-standard),
+      color var(--dur-short) var(--ease-standard),
+      transform var(--dur-short) var(--ease-standard),
+      opacity var(--dur-short) var(--ease-standard);
+  }
+}
+
+/*
+ * Elevated floating surfaces (dialogs, menus, command palette).
+ *
+ * A tonal gradient, a light hairline, a top inset shine and a layered shadow
+ * give these surfaces depth without `backdrop-filter`: blurring a large or
+ * scrolling region is CPU-bound on WebKitGTK and made the whole window stutter.
+ * The page itself and the provider form stay solid, so lists keep their speed.
+ */
+.glass-strong {
+  background: linear-gradient(155deg, var(--glass-strong-top), var(--glass-strong-bottom) 65%);
+  border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 58%, var(--glass-edge));
+  box-shadow:
+    inset 0 1px 0 var(--glass-shine),
+    var(--shadow-float);
+}
+
+/*
+ * Model rows inside the provider form.
+ *
+ * Use flat fills for the model rows. The open state uses a light primary tint
+ * and a 3px inset accent.
+ */
+.model-card {
+  background-color: var(--m3-surface-container-low);
+  contain: layout paint;
+  border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 65%, transparent);
+  transition:
+    background-color var(--dur-short) var(--ease-standard),
+    border-color var(--dur-short) var(--ease-standard);
+}
+
+.model-card:hover {
+  background-color: var(--m3-surface-container);
+  border-color: color-mix(in srgb, var(--m3-outline) 45%, var(--m3-outline-variant));
+}
+
+.model-card[data-open="true"] {
+  background-color: color-mix(in srgb, var(--m3-primary) 3%, var(--m3-surface-container-low));
+  border-color: color-mix(in srgb, var(--m3-primary) 22%, var(--m3-outline-variant));
+  box-shadow: inset 3px 0 0 var(--m3-primary);
+}
+
+.model-card__chevron {
+  background: var(--m3-surface-container);
+  color: var(--color-fg-subtle);
+  transition:
+    background-color var(--dur-short) var(--ease-standard),
+    color var(--dur-short) var(--ease-standard);
+}
+
+.model-card[data-open="true"] .model-card__chevron {
+  background: color-mix(in srgb, var(--m3-primary) 10%, transparent);
+  color: var(--m3-primary);
+}
+
+.model-card__body {
+  border-top: 1px solid color-mix(in srgb, var(--m3-outline-variant) 55%, transparent);
+}
+
+/*
+ * Page swap: fade + a short rise.
+ *
+ * The rise is deliberately small and the animation is `backwards`-filled only:
+ * with `both`/`forwards` the resting transform stayed applied, which made the
+ * scroll container look like it shifted once the animation finished — the
+ * "refresh" flicker. `translateY` also runs on the compositor, so the text does
+ * not resample mid-animation.
+ */
+@keyframes page-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.page-enter {
+  animation: page-enter var(--dur-medium) var(--ease-emphasized-decel) backwards;
+}
+
+/*
+ * Theme reveal: a disc of neutral tint grows from the press point and fades,
+ * uncovering the palette that was already swapped underneath.
+ *
+ * This is the compositor-only half of the MaskAnim idea. A true reveal needs a
+ * screenshot of the outgoing frame; cloning the DOM to fake one produced an
+ * empty layer that could not be removed (it locked the window black), so it is
+ * deliberately not attempted.
+ */
+@keyframes theme-disc {
+  from {
+    clip-path: circle(0px at var(--disc-x, 50%) var(--disc-y, 50%));
+    opacity: 0.55;
+  }
+  70% {
+    opacity: 0.22;
+  }
+  to {
+    clip-path: circle(var(--disc-r, 150vmax) at var(--disc-x, 50%) var(--disc-y, 50%));
+    opacity: 0;
+  }
+}
+
+.theme-disc {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  pointer-events: none;
+  /* Neutral, not `--m3-primary`: on a dark palette the primary role is a pastel
+     and a full-screen wash of it reads as a colour cast, not a transition. */
+  background: color-mix(in srgb, var(--color-fg) 12%, var(--color-bg));
+  animation: theme-disc 720ms cubic-bezier(0.2, 0, 0, 1) forwards;
+}
+
+/*
+ * M3 state layer: a ripple that expands from the press point and fades, clipped
+ * by the host's own radius. Appended imperatively by `useRipple`.
+ */
+@keyframes state-ripple {
+  from {
+    transform: scale(0);
+    opacity: 0.28;
+  }
+  65% {
+    opacity: 0.16;
+  }
+  to {
+    transform: scale(1);
+    opacity: 0;
+  }
+}
+
+.state-ripple {
+  position: absolute;
+  left: var(--ripple-x, 50%);
+  top: var(--ripple-y, 50%);
+  width: calc(var(--ripple-r, 100px) * 2);
+  height: calc(var(--ripple-r, 100px) * 2);
+  margin-left: calc(var(--ripple-r, 100px) * -1);
+  margin-top: calc(var(--ripple-r, 100px) * -1);
+  border-radius: 9999px;
+  background: currentColor;
+  pointer-events: none;
+  animation: state-ripple var(--dur-medium) var(--ease-standard) forwards;
+}
+
+/*
+ * Height-animated presence, driven by the <Collapse> primitive.
+ *
+ * A transition (not a one-shot keyframe) is used so the same element animates
+ * both opening and closing; the primitive keeps it mounted until the closing
+ * transition ends. `grid-template-rows: 0fr <-> 1fr` moves the content below
+ * with the panel instead of only fading it.
+ */
+.collapsible {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--dur-medium) cubic-bezier(0.4, 0, 0.2, 1),
+    opacity var(--dur-medium) cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.collapsible.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.collapsible > * {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Menu surface: M3 grow-from-anchor, short enough to feel immediate. */
+@keyframes menu-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.menu-in {
+  transform-origin: top left;
+  animation: menu-in var(--dur-short) var(--ease-decelerate);
+}
+
+/* Toast enter/exit, so a dismissal does not snap. */
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes toast-out {
+  to {
+    opacity: 0;
+    transform: translateX(16px) scale(0.98);
+  }
+}
+
+.toast-in {
+  animation: toast-in var(--dur-medium) var(--ease-decelerate);
+}
+
+.toast-out {
+  animation: toast-out var(--dur-short) var(--ease-standard) forwards;
+}
+
+/* Dialog: M3 container transform, enter and exit both animated. */
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes scrim-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.dialog-in {
+  animation: dialog-in var(--dur-medium) var(--ease-decelerate);
+}
+
+.scrim-in {
+  animation: scrim-in var(--dur-medium) var(--ease-standard);
+}
+
+/* Rows and cards appear in sequence; index drives the delay. */
+@keyframes list-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.list-in {
+  animation: list-in var(--dur-medium) var(--ease-decelerate) both;
+  animation-delay: min(calc(var(--list-index, 0) * 18ms), 220ms);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-enter,
+  .dialog-in,
+  .scrim-in,
+  .list-in,
+  .toast-in,
+  .toast-out,
+  .menu-in {
+    animation: none;
+  }
+
+  .collapsible {
+    transition: none;
+  }
+
+  .theme-disc {
+    display: none;
+  }
+}
