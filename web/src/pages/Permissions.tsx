@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { Check, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { PageContainer } from "../components/shell/PageContainer";
-import { canWriteSettingsFile, SourcePicker, SourceSummary } from "../components/config/SourcePicker";
+import { canWriteSettingsFile, ScopeGuide, SourcePicker, SourceSummary } from "../components/config/SourcePicker";
 import { isJsonObject, MASK, SettingRow, valueAt } from "../components/config/SettingRow";
 import { Badge, Banner, Button, Card, Dialog, EmptyState, Field, IconButton, Input, SearchInput, Select } from "../components/ui";
 import { scopeLabel, sourceStatus, type ConfigPageProps, type PermissionRow, type Source } from "../lib/config";
@@ -72,15 +72,20 @@ export function Permissions({ snapshot, zh, refresh, save, reveal }: ConfigPageP
         </>
       }
     >
+      <ScopeGuide zh={zh} />
       <div className="flex flex-col gap-6 lg:flex-row">
         <SourcePicker sources={sources} selected={source?.id ?? ""} zh={zh} allLabel={zh ? "所有范围" : "All scopes"}
           onSelect={(id) => { setSelected(id); setExpanded(undefined); setAdding(false); }} />
         <div className="flex min-w-0 flex-1 flex-col gap-4">
-          {source && <SourceSummary source={source} zh={zh} />}
-          {issues.map((item) => <Banner tone="warn" key={item.id}>
-            {!source && <div className="font-mono [overflow-wrap:anywhere]">{item.path}</div>}
-            {item.issue}
-          </Banner>)}
+          {(source || issues.length > 0) && (
+            <div className="section-enter flex flex-col gap-3" key={JSON.stringify([source?.id, source?.path, source?.status, source?.writable, issues.map((item) => [item.id, item.issue])])}>
+              {source && <SourceSummary source={source} zh={zh} explainScope />}
+              {issues.map((item) => <Banner tone="warn" key={item.id}>
+                {!source && <div className="font-mono [overflow-wrap:anywhere]">{item.path}</div>}
+                {item.issue}
+              </Banner>)}
+            </div>
+          )}
           <Banner>{zh
             ? "规则按拒绝 → 询问 → 允许的顺序判定。此预览不包含启动参数、会话规则或未读取的组织策略。"
             : "Rules are checked in this order: Deny → Ask → Allow. Launch flags, session rules, and unseen organization policy are not part of this preview."}</Banner>

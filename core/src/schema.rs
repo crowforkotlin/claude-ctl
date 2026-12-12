@@ -11,6 +11,7 @@ pub(crate) enum Kind {
     Enum,
     Strings,
     Object,
+    Attribution,
     Hooks,
     Rules,
 }
@@ -325,6 +326,126 @@ pub(crate) static DEFINITIONS: &[Definition] = &[
         "变量名到字符串的映射。项目值可能要求信任；此处不展开变量。"
     ),
     def!(
+        "attribution",
+        "Git commit and PR attribution",
+        "Git 提交和 PR 署名",
+        Attribution,
+        &[],
+        ALL,
+        Unknown,
+        Settings,
+        "Control the Co-Authored-By trailer, PR attribution, and cloud or Remote Control session link. Setting commit or pr takes precedence over the deprecated includeCoAuthoredBy. Does not change the Git author or commit signing.",
+        "控制 Claude Code 添加的提交署名（Co-Authored-By）、PR 署名及云端或 Remote Control 会话链接。设置 commit 或 pr 后不再使用旧版 includeCoAuthoredBy。不更改 Git 作者或提交签名。"
+    ),
+    def!(
+        "includeGitInstructions",
+        "Built-in Git instructions",
+        "内置 Git 指令",
+        Boolean,
+        &[],
+        ALL,
+        Replace,
+        Settings,
+        "Include Claude Code’s built-in commit and PR instructions and, in local sessions, the initial Git status snapshot. On by default.",
+        "默认开启，提供内置提交和 PR 指令；本地会话还会附上启动时的 Git 状态。"
+    ),
+    def!(
+        "plansDirectory",
+        "Plan files directory",
+        "计划文件目录",
+        String,
+        &[],
+        ALL,
+        Replace,
+        Settings,
+        "Store plan files under this path relative to the project root, such as docs/plans. If unset or unusable, Claude Code uses its default plans directory.",
+        "填写项目根目录下的相对路径，例如 docs/plans。未设置或路径不可用时，Claude Code 使用默认计划目录。"
+    ),
+    def!(
+        "autoMemoryEnabled",
+        "Automatic memory",
+        "自动记忆",
+        Boolean,
+        &[],
+        ALL,
+        Replace,
+        Settings,
+        "Off stops Claude Code from reading or writing its auto-memory directory. On by default; launch options and the environment can override it.",
+        "关闭后 Claude Code 不读取或写入自动记忆目录。默认开启，启动参数或环境变量可覆盖。"
+    ),
+    def!(
+        "autoCompactEnabled",
+        "Automatic compaction",
+        "自动压缩上下文",
+        Boolean,
+        &[],
+        ALL,
+        Replace,
+        Settings,
+        "Compact near the configured window. Off also disables idle compaction, but does not disable manual compaction. On by default.",
+        "接近配置的窗口时自动压缩会话。关闭后也不会空闲压缩，但仍可手动压缩。默认开启。"
+    ),
+    def!(
+        "idleCompaction",
+        "Idle compaction",
+        "空闲时压缩会话",
+        Boolean,
+        &[],
+        ALL,
+        Replace,
+        Settings,
+        "Allow idle compaction for eligible long conversations using the one-hour prompt cache. On by default; requires automatic compaction.",
+        "允许对使用一小时提示缓存且符合条件的长会话做空闲压缩。默认开启，需启用自动压缩。"
+    ),
+    def!(
+        "respectGitignore",
+        "Respect .gitignore in file picker",
+        "文件选择器遵循 .gitignore",
+        Boolean,
+        &[],
+        ALL,
+        Replace,
+        Settings,
+        "Hide paths matched by .gitignore in the @ file picker. When unset in settings, Claude Code can fall back to its state file.",
+        "在 @ 文件选择器中隐藏 .gitignore 匹配的路径。设置文件都未填写时，Claude Code 可使用状态文件里的值。"
+    ),
+    def!(
+        "showTurnDuration",
+        "Show turn duration",
+        "显示单轮耗时",
+        Boolean,
+        &[],
+        ALL,
+        Replace,
+        Settings,
+        "Show the time spent after each response. When unset in settings, Claude Code can fall back to its older state-file value.",
+        "每次回复后显示耗时。设置文件都未填写时，Claude Code 可使用旧状态文件里的值。"
+    ),
+    def!(
+        "spinnerVerbs",
+        "Waiting indicator verbs",
+        "等待提示动词",
+        Object,
+        &[],
+        ALL,
+        Unknown,
+        Settings,
+        "Set mode to append or replace and verbs to an array of strings. An empty replacement keeps the built-in verbs.",
+        "填写 mode（append 或 replace）和字符串数组 verbs。使用 replace 且数组为空时，保留内置动词。"
+    ),
+    def!(
+        "autoUpdatesChannel",
+        "Update channel",
+        "更新渠道",
+        Enum,
+        &["latest", "stable"],
+        ALL,
+        Replace,
+        Settings,
+        "Choose latest (the default) or stable. Homebrew installations follow their cask instead.",
+        "选择 latest（默认）或 stable。通过 Homebrew 安装的版本跟随所安装的 cask。"
+    ),
+    def!(
         "permissions.allow",
         "Allow rules",
         "允许规则",
@@ -625,6 +746,9 @@ pub(crate) fn valid(def: &Definition, value: &Value, scope: Scope) -> bool {
         return false;
     }
     match def.kind {
+        Kind::String if def.key == "plansDirectory" => {
+            value.as_str().is_some_and(project_relative_path)
+        }
         Kind::String => value.as_str().is_some_and(|s| !s.trim().is_empty()),
         Kind::Boolean => value.is_boolean(),
         Kind::Integer => safe_integer(value, def.minimum.unwrap_or(1)),
@@ -635,6 +759,16 @@ pub(crate) fn valid(def: &Definition, value: &Value, scope: Scope) -> bool {
                     && matches!(s, "auto" | "bypassPermissions"))
         }),
         Kind::Strings => string_list(value),
+        Kind::Attribution => {
+            value.as_bool() == Some(false)
+                || (value.is_object()
+                    && ["commit", "pr"].iter().all(|key| optional(value, key, Value::is_string).is_ok())
+                    && optional(value, "sessionUrl", Value::is_boolean).is_ok())
+        }
+        Kind::Object if def.key == "spinnerVerbs" => {
+            matches!(value.get("mode").and_then(Value::as_str), Some("append" | "replace"))
+                && value.get("verbs").is_some_and(string_list)
+        }
         Kind::Object if def.key == "env" => string_map(value),
         Kind::Object if def.key == "statusLine" || def.key == "fileSuggestion" => {
             value.get("type").and_then(Value::as_str) == Some("command")
@@ -750,11 +884,13 @@ fn validate_models(old: Option<&Value>, value: &Value) -> Result<()> {
         optional(item, "maxEffortLevel", |v| {
             v.as_str().is_some_and(|s| CAPS.contains(&s))
         })?;
-        optional(item, "autoCompactWindow", |v| {
-            v.as_str() == Some("auto") || safe_integer(v, 100_000)
-        })?;
+        optional(item, "autoCompactWindow", valid_compact_window)?;
     }
     Ok(())
+}
+
+pub(crate) fn valid_compact_window(value: &Value) -> bool {
+    value.as_str() == Some("auto") || safe_integer(value, 100_000)
 }
 
 fn validate_hooks(old: Option<&Value>, value: &Value) -> Result<()> {
@@ -829,6 +965,27 @@ pub(crate) fn parse_entry(raw: &str) -> Result<Value> {
 fn invalid(key: &str, rule: &str) -> Error {
     Error::new("invalidValue", format!("{key}: {rule}."))
 }
+fn project_relative_path(path: &str) -> bool {
+    use std::path::{Component, Path};
+
+    if path.trim().is_empty()
+        || path.chars().any(char::is_control)
+        || (!cfg!(windows) && path.contains('\\'))
+    {
+        return false;
+    }
+    let mut depth = 0;
+    for part in Path::new(path).components() {
+        match part {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => (),
+            Component::ParentDir if depth > 0 => depth -= 1,
+            _ => return false,
+        }
+    }
+    true
+}
+
 fn safe_integer(v: &Value, minimum: u64) -> bool {
     v.as_u64()
         .is_some_and(|n| n >= minimum && n <= 9_007_199_254_740_991)

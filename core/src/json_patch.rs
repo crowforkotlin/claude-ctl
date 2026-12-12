@@ -1,6 +1,6 @@
 use crate::{Error, Result, disk};
 use serde_json::Value;
-use std::ops::Range;
+use std::{collections::BTreeMap, ops::Range};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Edit<'a> {
@@ -30,6 +30,34 @@ pub(crate) fn raw_at(text: &str, path: &[String]) -> Result<String> {
         0,
     )?;
     Ok(text[span].to_owned())
+}
+
+/// Check selected object paths in a parsed JSON document, including paths that
+/// are used for a comparison but not edited. Missing keys are not ambiguous.
+pub(crate) fn assert_unique_object_paths(text: &str, paths: &[&[String]]) -> Result<()> {
+    fn visit(text: &str, range: Range<usize>, paths: &[&[String]]) -> Result<()> {
+        let mut keys = BTreeMap::<&str, (bool, Vec<&[String]>)>::new();
+        for path in paths {
+            if let Some((key, rest)) = path.split_first() {
+                keys.entry(key.as_str()).or_default().1.push(rest);
+            }
+        }
+        if keys.is_empty() || text.as_bytes()[range.start] != b'{' {
+            return Ok(());
+        }
+        for member in members(text, range, true) {
+            if let Some(key) = member.key.as_deref() && let Some((seen, children)) = keys.get_mut(key) {
+                if *seen {
+                    return Err(duplicate_key());
+                }
+                *seen = true;
+                visit(text, member.value, children)?;
+            }
+        }
+        Ok(())
+    }
+    let root = ws(text, 0);
+    visit(text, root..value_end(text, root), paths)
 }
 
 pub(crate) fn patch(text: &str, path: &[String], edit: Edit<'_>) -> Result<String> {
@@ -74,10 +102,7 @@ fn locate(
             .filter(|(_, m)| m.key.as_ref() == Some(quoted));
         let first = found.next().map(|(i, _)| i);
         if found.next().is_some() {
-            return Err(Error::new(
-                "blocked",
-                "The edited JSON path contains a duplicate key. Remove the ambiguity in a text editor and reload.",
-            ));
+            return Err(duplicate_key());
         }
         first
     } else {
@@ -162,6 +187,10 @@ fn pad(depth: usize) -> String {
 fn indented(raw: &str, depth: usize) -> String {
     raw.trim().replace('\n', &format!("\n{}", pad(depth)))
 }
+fn duplicate_key() -> Error {
+    Error::new("blocked", "The selected JSON path has a duplicate key. Remove the ambiguity in a text editor and reload.")
+}
+
 fn shape_error() -> Error {
     Error::new(
         "invalidValue",

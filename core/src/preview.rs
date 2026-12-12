@@ -89,6 +89,25 @@ fn setting_value(def: &schema::Definition, value: &Value) -> Value {
                 masked_tree(value)
             }
         }
+        schema::Kind::Attribution if value.as_bool() == Some(false) => value.clone(),
+        schema::Kind::Attribution => value.as_object().map_or_else(
+            || masked_tree(value),
+            |fields| {
+                Value::Object(
+                    fields
+                        .iter()
+                        .map(|(key, field)| {
+                            let shown = match key.as_str() {
+                                "commit" | "pr" if field.as_str() == Some("") => field.clone(),
+                                "sessionUrl" if field.is_boolean() => field.clone(),
+                                _ => masked_tree(field),
+                            };
+                            (key.clone(), shown)
+                        })
+                        .collect(),
+                )
+            },
+        ),
         schema::Kind::Boolean if value.is_boolean() => value.clone(),
         schema::Kind::Integer if value.is_number() => value.clone(),
         schema::Kind::Strings
@@ -327,7 +346,7 @@ pub(crate) fn settings(view: &View, roots: &Roots, trust: Trust) -> Vec<SettingP
                 }
                 Merge::PerModel | Merge::Unknown => {
                     origins.extend(values.iter().map(|(doc, _)| doc.id.clone()));
-                    // A per-model value cannot be selected without knowing the session model and aliases.
+                    // Unknown merge rules or an unknown session model allow only source attribution.
                     None
                 }
                 _ => None,

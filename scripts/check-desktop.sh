@@ -26,7 +26,7 @@ env -i PATH="$PATH" LANG=en_US.UTF-8 HOME="$fixture/home" CLAUDE_CONFIG_DIR="$fi
   xvfb-run -a --server-args='-screen 0 1440x900x24 -nolisten tcp' dbus-run-session -- \
   bash -euo pipefail -c '
     fixture=$1; app=$2; registry=$3; driver=$4
-    printf "%s\n" '\''{"model":"sonnet","env":{"FIXTURE_TOKEN":"not-a-real-secret"},"permissions":{"allow":["Read"]}}'\'' > "$fixture/config/settings.json"
+    printf "%s\n" '\''{"model":"sonnet","env":{"FIXTURE_TOKEN":"not-a-real-secret","ANTHROPIC_BASE_URL":"https://old.example.invalid","ANTHROPIC_AUTH_TOKEN":"fixture-old-token"},"permissions":{"allow":["Read"]}}'\'' > "$fixture/config/settings.json"
     printf "%s\n" '\''{"model":"haiku","future":{"wide":9007199254740993},"permissions":{"defaultMode":"default","deny":["Read(./.env)"]},"hooks":{"PreToolUse":[{"matcher":"Write","hooks":[{"type":"command","command":"/fixture-hook-do-not-run"}]}]}}'\'' > "$fixture/project/.claude/settings.json"
     printf "%s\n" '\''{"mcpServers":{"docs":{"type":"http","url":"https://docs.example.invalid/mcp","future":{"wide":9007199254740993}}}}'\'' > "$fixture/project/.mcp.json"
     printf '\''{"account":{"marker":"fixture-private-state"},"mcpServers":{"filesystem":{"command":"npx","args":["--fixture","arg with spaces"]}},"projects":{"%s":{"mcpServers":{"search":{"command":"uvx","args":["fixture-only"]}}}}}\n'\'' "$fixture/project" > "$fixture/config/.claude.json"

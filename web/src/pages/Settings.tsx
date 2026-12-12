@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { RotateCcw } from "lucide-react";
 import { PageContainer } from "../components/shell/PageContainer";
-import { canWriteSettingsFile, SourcePicker, SourceSummary } from "../components/config/SourcePicker";
+import { canWriteSettingsFile, ScopeGuide, SourcePicker, SourceSummary } from "../components/config/SourcePicker";
 import { isJsonObject, SettingRow, valueAt } from "../components/config/SettingRow";
 import { Banner, Button, Card, CodeEditor, EmptyState, Field, Input, SearchInput, Segmented, Select } from "../components/ui";
 import { type ConfigPageProps, type Definition, type Source } from "../lib/config";
@@ -33,35 +33,42 @@ export function Settings({ snapshot, zh, refresh, save, reveal }: ConfigPageProp
       actions={<Button variant="tonal" size="sm" onClick={refresh}><RotateCcw size={15} strokeWidth={2.2} />{zh ? "刷新" : "Refresh"}</Button>}
     >
       {source ? (
-        <div className="flex flex-col gap-6 lg:flex-row">
-          <SourcePicker sources={sources} selected={source.id} onSelect={setSelected} zh={zh} />
-          <div className="flex min-w-0 flex-1 flex-col gap-4">
-            <SourceSummary source={source} zh={zh} />
-            {source.issue && <Banner tone="warn">{source.issue}</Banner>}
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <Segmented<Mode> value={mode} onChange={setMode} options={[
-                { value: "structured", label: zh ? "常用设置" : "Structured settings" },
-                { value: "json", label: zh ? "高级 JSON" : "Advanced JSON" },
-              ]} />
-              {mode === "structured" && <SearchInput value={query} onChange={setQuery} className="w-[280px] max-w-full"
-                placeholder={zh ? "搜索设置" : "Search settings"} />}
-            </div>
-            <div key={JSON.stringify([snapshot.generation, source.id, source.path, mode])}>
-              {mode === "json" ? <AdvancedJson source={source} zh={zh} save={save} reveal={reveal} /> : filtered.length === 0 ? (
-                <EmptyState title={zh ? "没有匹配的设置" : "No matching settings"}
-                  desc={zh ? "可按设置名称、JSON 键名或说明搜索。" : "Search by setting name, JSON key, or description."} />
-              ) : (
-                <Card flush>
-                  {filtered.map((definition, index) => (
-                    <SettingRow key={definition.key} {...{ definition, index, source, sources, zh, reveal, save }}
-                      preview={snapshot.settings.find((item) => item.key === definition.key)}>
-                      {definition.key === "modelSettings" && effortChoices.length > 0 && (
-                        <ModelEffortEditor {...{ source, definition, zh, reveal, save }} choices={effortChoices} />
-                      )}
-                    </SettingRow>
-                  ))}
-                </Card>
-              )}
+        <div className="flex flex-col gap-4">
+          <ScopeGuide zh={zh} />
+          <div className="flex flex-col gap-6 lg:flex-row">
+            <SourcePicker sources={sources} selected={source.id} onSelect={setSelected} zh={zh} />
+            <div className="flex min-w-0 flex-1 flex-col gap-4">
+              <div className="section-enter flex flex-col gap-3" key={JSON.stringify([source.id, source.path, source.status, source.issue, source.writable])}>
+                <SourceSummary source={source} zh={zh} explainScope />
+                {source.issue && <Banner tone="warn">{source.issue}</Banner>}
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <Segmented<Mode> value={mode} onChange={setMode} options={[
+                  { value: "structured", label: zh ? "常用设置" : "Structured settings" },
+                  { value: "json", label: zh ? "高级 JSON" : "Advanced JSON" },
+                ]} />
+                {mode === "structured" && <SearchInput value={query} onChange={setQuery} className="section-enter w-[280px] max-w-full"
+                  placeholder={zh ? "搜索设置" : "Search settings"} />}
+              </div>
+              <div className="section-enter" key={JSON.stringify([source.id, source.path, mode])}>
+                <div key={snapshot.generation}>
+                  {mode === "json" ? <AdvancedJson source={source} zh={zh} save={save} reveal={reveal} /> : filtered.length === 0 ? (
+                    <EmptyState title={zh ? "没有匹配的设置" : "No matching settings"}
+                      desc={zh ? "可按设置名称、JSON 键名或说明搜索。" : "Search by setting name, JSON key, or description."} />
+                  ) : (
+                    <Card flush>
+                      {filtered.map((definition, index) => (
+                        <SettingRow key={definition.key} {...{ definition, index, source, sources, zh, reveal, save }} animate={false}
+                          preview={snapshot.settings.find((item) => item.key === definition.key)}>
+                          {definition.key === "modelSettings" && effortChoices.length > 0 && (
+                            <ModelEffortEditor {...{ source, definition, zh, reveal, save }} choices={effortChoices} />
+                          )}
+                        </SettingRow>
+                      ))}
+                    </Card>
+                  )}
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -121,7 +128,6 @@ function AdvancedJson({ source, zh, save, reveal }: FileEditorProps) {
   return (
     <Card title={zh ? "高级 JSON" : "Advanced JSON"}>
       <div className="flex flex-col gap-3">
-        <p className="font-mono text-[12px] break-all text-[var(--color-fg-subtle)]">{source.path}</p>
         <Banner tone="warn">{writable ? (zh
           ? "预览默认隐藏敏感值。显示后可能看到凭据；保存会替换整个文件，而不只是当前设置。"
           : "Sensitive values are masked in the preview. Revealing may display credentials; saving replaces the entire file, not just one setting.") : (zh

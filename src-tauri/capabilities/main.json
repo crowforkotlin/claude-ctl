@@ -4,6 +4,6 @@
   "windows": ["main"],
   "permissions": [
     "allow-inspect-config", "allow-choose-project", "allow-reveal-config", "allow-save-config",
-    "allow-provider-address", "allow-change-provider", "allow-apply-provider", "allow-discover-models"
+    "allow-provider-address", "allow-change-provider", "allow-preview-provider-target", "allow-update-provider-target", "allow-discover-models"
   ]
 }

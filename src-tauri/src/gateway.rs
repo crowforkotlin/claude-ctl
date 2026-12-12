@@ -27,6 +27,10 @@ pub(crate) struct Model {
     pub(crate) id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) display_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) max_input_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) max_output_tokens: Option<u64>,
 }
 
 pub(crate) async fn discover(probe: Probe) -> Result<ModelList> {
@@ -158,9 +162,16 @@ fn parse_model_list(body: &[u8], credential: &str) -> Result<ModelList> {
             .and_then(Value::as_str)
             .filter(|name| safe_display_name(name) && !echoes_credential(name))
             .map(str::to_owned);
+        let capacity = |key| {
+            entry.get(key).and_then(Value::as_u64).filter(|n| {
+                (1..=9_007_199_254_740_991).contains(n) && !echoes_credential(&n.to_string())
+            })
+        };
         models.push(Model {
             id: id.to_owned(),
             display_name,
+            max_input_tokens: capacity("max_input_tokens"),
+            max_output_tokens: capacity("max_tokens"),
         });
     }
     // A nonempty page without string IDs is malformed, not merely filtered empty.
@@ -171,7 +182,7 @@ fn parse_model_list(body: &[u8], credential: &str) -> Result<ModelList> {
 }
 
 fn safe_display_name(name: &str) -> bool {
-    name.len() <= 120
+    name.len() <= 100
         && !name.trim().is_empty()
         && name.bytes().all(|byte| {
             byte.is_ascii_alphanumeric() || b" -_.:/@+~()[]&'".contains(&byte)
@@ -236,6 +247,24 @@ mod tests {
                 "partial": false
             })
         );
+    }
+
+    #[test]
+    fn retains_only_safe_optional_capacity_notes() {
+        let body = br#"{"data":[
+            {"id":"complete","max_input_tokens":200000,"max_tokens":8192},
+            {"id":"not-numeric","max_input_tokens":"200000","max_tokens":1.5},
+            {"id":"out-of-range","max_input_tokens":9007199254740992,"max_tokens":0},
+            {"id":"echo","max_input_tokens":71800487,"max_tokens":-1},
+            {"id":"omitted"}
+        ]}"#;
+        assert_eq!(serde_json::to_value(parse_model_list(body, "71800487").unwrap()).unwrap(), json!({
+            "models": [
+                {"id": "complete", "maxInputTokens": 200000, "maxOutputTokens": 8192},
+                {"id": "not-numeric"}, {"id": "out-of-range"}, {"id": "echo"}, {"id": "omitted"}
+            ],
+            "partial": false
+        }));
     }
 
     #[test]

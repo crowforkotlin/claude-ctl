@@ -67,7 +67,7 @@ export function ToastHost() {
               setLeaving((l) => l.filter((x) => x.id !== toast.id));
             }}
             className={cn(
-              "pointer-events-auto flex w-fit min-w-[288px] max-w-[420px] items-start gap-3 rounded-[var(--radius-sm)] px-4 py-3.5 shadow-[var(--shadow-md)]",
+              "flex w-fit min-w-[288px] max-w-[420px] items-start gap-3 rounded-[var(--radius-sm)] px-4 py-3.5 shadow-[var(--shadow-md)]",
               tone.container,
               isLeaving ? "toast-out" : "toast-in",
             )}
@@ -82,7 +82,7 @@ export function ToastHost() {
             <button
               type="button"
               aria-label={t.common.close}
-              className="-mr-1 shrink-0 rounded-full p-1.5 opacity-60 transition-opacity hover:bg-black/5 hover:opacity-100"
+              className="pointer-events-auto -mr-1 shrink-0 rounded-full p-1.5 opacity-60 transition-opacity hover:bg-black/5 hover:opacity-100"
               onClick={() => dismiss(toast.id)}
             >
               <X size={15} strokeWidth={2.4} strokeLinecap="round" />

@@ -7,7 +7,8 @@ fn main() {
             "save_config",
             "provider_address",
             "change_provider",
-            "apply_provider",
+            "preview_provider_target",
+            "update_provider_target",
             "discover_models",
         ]),
     ))

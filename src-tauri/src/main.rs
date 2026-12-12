@@ -4,7 +4,7 @@ mod gateway;
 
 use claude_ctl_core::{
     Change, Error, Result, Snapshot, Store,
-    providers::{Address, AddressInput, ProbeInput, ProfileChange},
+    providers::{Address, AddressInput, ProbeInput, ProfileChange, TargetAction, TargetPreview},
 };
 use std::sync::Mutex;
 use tauri::{AppHandle, State};
@@ -75,8 +75,17 @@ async fn change_provider(state: State<'_, Console>, generation: u64, change: Pro
 }
 
 #[tauri::command]
-async fn apply_provider(state: State<'_, Console>, generation: u64, source_id: String, id: String) -> Result<Snapshot> {
-    state.with(|store| store.apply_provider(generation, &source_id, &id))
+async fn preview_provider_target(
+    state: State<'_, Console>, generation: u64, source_id: String, action: TargetAction,
+) -> Result<TargetPreview> {
+    state.with(|store| store.preview_provider_target(generation, &source_id, &action))
+}
+
+#[tauri::command]
+async fn update_provider_target(
+    state: State<'_, Console>, generation: u64, source_id: String, action: TargetAction,
+) -> Result<Snapshot> {
+    state.with(|store| store.update_provider_target(generation, &source_id, &action))
 }
 
 #[tauri::command]
@@ -99,7 +108,8 @@ fn main() {
             save_config,
             provider_address,
             change_provider,
-            apply_provider,
+            preview_provider_target,
+            update_provider_target,
             discover_models
         ])
         .run(tauri::generate_context!())

@@ -1,13 +1,19 @@
+mod binding;
+mod targets;
+
 use crate::{
-    Error, Kind, Result, Scope, disk,
+    ConflictReason, Error, Result, Scope, disk,
     json_patch::{self, Edit},
+    schema,
     view::{Document, View},
 };
+use binding::Record;
+use targets::TargetSummary;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     borrow::Cow,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 use url::{Host, Url};
@@ -18,6 +24,7 @@ const EMPTY: &str = "{\n  \"version\": 1,\n  \"providers\": {}\n}\n";
 const BASE_URL: &str = "ANTHROPIC_BASE_URL";
 const AUTH_TOKEN: &str = "ANTHROPIC_AUTH_TOKEN";
 const API_KEY: &str = "ANTHROPIC_API_KEY";
+const EFFORT_ENV: &str = "CLAUDE_CODE_EFFORT_LEVEL";
 const ROUTE_ENV: &[&str] = &[
     "ANTHROPIC_CUSTOM_HEADERS",
     "CLAUDE_CODE_OAUTH_TOKEN",
@@ -57,7 +64,63 @@ pub struct ProfileDraft {
     pub base_url: Option<String>,
     pub auth: Auth,
     pub credential: Option<String>,
+    // `model` remains the default model on disk for legacy profiles.
     pub model: Option<String>,
+    #[serde(default)]
+    pub models: Vec<ProfileModel>,
+    #[serde(default)]
+    pub force_max_effort: bool,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileModel {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub behaves_as: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort_level: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_compact_window: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_input_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum TargetAction {
+    Apply {
+        id: String,
+        /// Only an explicit confirmation may replace or adopt settings this app
+        /// did not write. It never applies implicitly.
+        #[serde(default, rename = "replaceExisting")]
+        replace_existing: bool,
+    },
+    Disconnect,
+    Finalize,
+    Forget,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetPreview {
+    pub settings_path: Option<String>,
+    pub record_path: String,
+    pub fields: Vec<PlannedField>,
+}
+
+#[derive(Serialize)]
+pub struct PlannedField {
+    pub path: Vec<String>,
+    pub remove: bool,
+    /// The file already had this value and the app did not own it. It is
+    /// replaced (or adopted when equal) only after explicit confirmation;
+    /// disconnect will then remove it and the previous value is not restored.
+    pub replace: bool,
 }
 
 #[derive(Deserialize)]
@@ -105,17 +168,30 @@ struct Profile {
     auth: Auth,
     credential: String,
     model: Option<String>,
+    #[serde(default)]
+    models: Vec<ProfileModel>,
+    #[serde(default)]
+    force_max_effort: bool,
 }
 
 #[derive(Deserialize)]
 struct ProviderFile {
     version: u32,
     providers: BTreeMap<String, Profile>,
+    #[serde(default)]
+    applications: BTreeMap<String, Record>,
 }
 
 struct Contents {
     raw: Option<disk::FileContents>,
     profiles: BTreeMap<String, Profile>,
+    applications: BTreeMap<String, Record>,
+}
+
+impl Contents {
+    fn text(&self) -> &str {
+        self.raw.as_ref().map_or(EMPTY, |file| file.text.as_str())
+    }
 }
 
 pub(crate) struct Library {
@@ -130,6 +206,7 @@ pub(crate) struct Catalogue {
     issue: Option<Error>,
     writable: bool,
     profiles: Vec<ProfileSummary>,
+    targets: Vec<TargetSummary>,
 }
 
 #[derive(Serialize)]
@@ -139,7 +216,10 @@ struct ProfileSummary {
     name: String,
     auth: Auth,
     model: Option<String>,
+    models: Vec<ProfileModel>,
+    force_max_effort: bool,
     matching_files: Vec<String>,
+    recorded: bool,
 }
 
 impl Library {
@@ -155,28 +235,38 @@ impl Library {
         disk::check_private(path, false)?;
         let raw = disk::read(path, STORE_LIMIT)?;
         let Some(file) = raw.as_ref() else {
-            return Ok(Contents { raw, profiles: BTreeMap::new() });
+            return Ok(Contents { raw, profiles: BTreeMap::new(), applications: BTreeMap::new() });
         };
-        disk::parse_object(&file.text)?;
-        let parsed: ProviderFile = serde_json::from_str(&file.text)
-            .map_err(|_| invalid("The provider file must contain a version and an object of profiles."))?;
-        if parsed.version != 1 {
+        let object = disk::parse_object(&file.text)?;
+        let ProviderFile { version, mut providers, applications } = serde_json::from_str(&file.text)
+            .map_err(|_| invalid("Invalid provider store structure."))?;
+        if version != 1 {
             return Err(invalid("Unsupported provider file version."));
         }
-        if parsed.providers.len() > PROFILE_LIMIT {
-            return Err(invalid("Too many provider profiles."));
+        if providers.len() > PROFILE_LIMIT || applications.len() > binding::LIMIT {
+            return Err(invalid("The provider store has too many entries."));
         }
         json_patch::raw_at(&file.text, &["providers".into()])?;
-        let mut profiles = parsed.providers;
-        for (id, profile) in &mut profiles {
+        for (id, profile) in &mut providers {
             if !valid_id(id) {
                 return Err(invalid("Invalid provider profile ID."));
             }
             json_patch::raw_at(&file.text, &["providers".into(), id.clone()])?;
             profile.base_url = normalized_base(&checked_base(&profile.base_url)?).to_owned();
+            profile.include_legacy_model();
             profile.validate()?;
         }
-        Ok(Contents { raw, profiles })
+        if object.get("applications").is_some() {
+            json_patch::raw_at(&file.text, &["applications".into()])?;
+        }
+        for (path, record) in &applications {
+            if path.len() > 16_384 || path.contains('\0') || !Path::new(path).is_absolute() {
+                return Err(invalid("Invalid provider application destination."));
+            }
+            json_patch::raw_at(&file.text, &["applications".into(), path.clone()])?;
+            record.validate(|id| providers.contains_key(id))?;
+        }
+        Ok(Contents { raw, profiles: providers, applications })
     }
 
     pub(crate) fn catalogue(&self, view: &View) -> Catalogue {
@@ -186,6 +276,9 @@ impl Library {
                 name: profile.name.clone(),
                 auth: profile.auth,
                 model: profile.model.clone(),
+                models: profile.models.clone(),
+                force_max_effort: profile.force_max_effort,
+                recorded: data.applications.values().any(|record| record.references(id)),
                 matching_files: view.settings()
                     .filter(|doc| matches!(doc.scope, Scope::User | Scope::Local))
                     .filter(|doc| profile.matches(doc))
@@ -197,25 +290,42 @@ impl Library {
             issue: self.contents.as_ref().err().cloned(),
             writable: self.contents.is_ok() && disk::writable(&self.path),
             profiles,
+            targets: self.contents.as_ref().map(|data| targets::summaries(data, view)).unwrap_or_default(),
         }
+    }
+
+    fn lock(&self) -> Result<std::fs::File> {
+        self.contents.as_ref().map_err(Clone::clone)?;
+        if !disk::writable(&self.path) {
+            return Err(Error::new("blocked", "The provider file cannot be written."));
+        }
+        let parent = self.path.parent().ok_or_else(|| invalid("Missing provider directory."))?;
+        disk::create_private_dir(parent)?;
+        disk::lock_private(&parent.join("providers.lock"))
+    }
+
+    fn write(&self, data: &Contents, updated: &str) -> Result<()> {
+        check_size(updated)?;
+        disk::store_private(&self.path, data.raw.as_ref(), updated)
     }
 
     fn current(&self) -> Result<&Contents> {
         let data = self.contents.as_ref().map_err(Clone::clone)?;
         if let Some(parent) = self.path.parent() {
-            disk::check_private(parent, true)?;
+            disk::check_private(parent, true).map_err(|error| error.at(parent))?;
         }
-        disk::check_private(&self.path, false)?;
+        disk::check_private(&self.path, false).map_err(|error| {
+            let reason = if error.code == "blocked" { ConflictReason::FileMetadata } else { ConflictReason::FileRead };
+            Error::conflict_because(reason).at(&self.path)
+        })?;
         disk::unchanged(&self.path, data.raw.as_ref())?;
         Ok(data)
     }
 
     pub(crate) fn change(&self, change: ProfileChange) -> Result<()> {
+        let _lock = self.lock()?;
         let data = self.current()?;
-        if !disk::writable(&self.path) {
-            return Err(Error::new("blocked", "The provider file cannot be written."));
-        }
-        let base = data.raw.as_ref().map_or(EMPTY, |file| file.text.as_str());
+        let base = data.text();
         let updated = match change {
             ProfileChange::Save { id, draft } => {
                 let previous = id.as_ref().map(|id| get_profile(data, id)).transpose()?;
@@ -235,15 +345,13 @@ impl Library {
             }
             ProfileChange::Delete { id } => {
                 get_profile(data, &id)?;
+                if data.applications.values().any(|record| record.references(&id)) {
+                    return Err(Error::new("providerInUse", "Disconnect this profile from its settings files before deleting it."));
+                }
                 json_patch::patch(base, &["providers".into(), id], Edit::Remove)?
             }
         };
-        if updated.len() > STORE_LIMIT {
-            return Err(invalid("The provider file exceeds its size limit."));
-        }
-        let parent = self.path.parent().ok_or_else(|| invalid("Missing provider directory."))?;
-        disk::create_private_dir(parent)?;
-        disk::store_private(&self.path, data.raw.as_ref(), &updated)
+        self.write(data, &updated)
     }
 
     pub(crate) fn address(&self, input: AddressInput) -> Result<Address> {
@@ -281,28 +389,6 @@ impl Library {
         Ok(Probe { endpoint, auth: input.auth, credential })
     }
 
-    pub(crate) fn apply(&self, view: &View, target: &Document, id: &str) -> Result<()> {
-        if target.kind != Kind::Settings || !matches!(target.scope, Scope::User | Scope::Local) {
-            return Err(Error::new("blocked", "Apply a provider to user or project-local settings only."));
-        }
-        target.object()?;
-        if !target.writable() {
-            return Err(Error::new("blocked", "This settings file cannot be written."));
-        }
-        let profile = get_profile(self.current()?, id)?;
-        check_routing(view, target, profile)?;
-        let mut edits = vec![
-            env_edit(BASE_URL, Some(&profile.base_url)),
-            env_edit(profile.auth.key(), Some(&profile.credential)),
-        ];
-        if env(target, profile.auth.other()).is_some() {
-            edits.push(env_edit(profile.auth.other(), None));
-        }
-        if let Some(model) = &profile.model {
-            edits.push((vec!["model".into()], Some(json!(model).to_string())));
-        }
-        target.save_provider(&edits)
-    }
 }
 
 fn profile_patch(base: &str, id: &str, profile: &Profile, exists: bool) -> Result<String> {
@@ -311,7 +397,23 @@ fn profile_patch(base: &str, id: &str, profile: &Profile, exists: bool) -> Resul
         let raw = serde_json::to_string(profile).map_err(|_| invalid("Cannot encode the provider profile."))?;
         return json_patch::patch(base, &path, Edit::Set(&raw));
     }
-    // Update the profile's fields without reserializing unknown members.
+    // Replace only named profile fields. Preserve unknown members on retained
+    // model rows, including numbers that do not fit a JavaScript integer.
+    let previous = disk::parse(&json_patch::raw_at(base, &path)?)?;
+    let mut rows = Vec::with_capacity(profile.models.len());
+    for model in &profile.models {
+        let mut row = previous.get("models").and_then(Value::as_array)
+            .and_then(|rows| rows.iter().find(|row| row.get("id").and_then(Value::as_str) == Some(model.id.as_str())))
+            .and_then(Value::as_object).cloned().unwrap_or_default();
+        for key in ["label", "behavesAs", "effortLevel", "autoCompactWindow", "maxInputTokens", "maxOutputTokens"] {
+            row.shift_remove(key);
+        }
+        let fields = serde_json::to_value(model).map_err(|_| invalid("Cannot encode the model entry."))?;
+        for (key, value) in fields.as_object().ok_or_else(|| invalid("Invalid model entry."))? {
+            row.insert(key.clone(), value.clone());
+        }
+        rows.push(Value::Object(row));
+    }
     let mut text = Cow::Borrowed(base);
     let fields = [
         ("name", json!(&profile.name)),
@@ -319,6 +421,8 @@ fn profile_patch(base: &str, id: &str, profile: &Profile, exists: bool) -> Resul
         ("auth", json!(profile.auth)),
         ("credential", json!(&profile.credential)),
         ("model", json!(&profile.model)),
+        ("models", Value::Array(rows)),
+        ("forceMaxEffort", json!(profile.force_max_effort)),
     ];
     for (field, value) in fields {
         path.push(field.into());
@@ -332,10 +436,6 @@ fn env<'a>(doc: &'a Document, key: &str) -> Option<&'a Value> {
     doc.object().ok().flatten()?.get("env")?.get(key)
 }
 
-fn env_edit(key: &str, value: Option<&str>) -> (Vec<String>, Option<String>) {
-    (vec!["env".into(), key.into()], value.map(|value| json!(value).to_string()))
-}
-
 impl Profile {
     fn matches(&self, doc: &Document) -> bool {
         let actual_model = || doc.object().ok().flatten()?.get("model")?.as_str();
@@ -346,72 +446,6 @@ impl Profile {
     }
 }
 
-fn check_routing(view: &View, target: &Document, profile: &Profile) -> Result<()> {
-    // View::settings iterates from user through project and local to managed.
-    // Other scopes can supply an additional credential or change its destination.
-    let mut higher = false;
-    for doc in view.settings() {
-        let object = doc.object().map_err(|error| {
-            Error::new(error.code, format!("{}: {}", doc.path.display(), error.message))
-        })?;
-        doc.assert_unchanged()?;
-        let Some(object) = object else {
-            higher |= doc.id == target.id;
-            continue;
-        };
-        for key in ["apiKeyHelper", "customHeadersHelper"] {
-            if supplied(object.get(key)) {
-                return Err(routing(doc, key));
-            }
-        }
-        if doc.scope == Scope::Managed {
-            for key in ["forceLoginMethod", "forceLoginOrgUUID", "forceLoginGatewayUrl"] {
-                if supplied(object.get(key)) {
-                    return Err(routing(doc, key));
-                }
-            }
-            if let Some(allowed) = object.get("allowedProviders") {
-                if !allowed.as_array().is_some_and(|items| items.iter().any(|item| item.as_str() == Some("customEndpoint"))) {
-                    return Err(routing(doc, "allowedProviders"));
-                }
-            }
-        }
-        if let Some(vars) = object.get("env") {
-            let vars = vars.as_object().ok_or_else(|| routing(doc, "env"))?;
-            for &key in ROUTE_ENV {
-                let value = vars.get(key);
-                let disabled = key.starts_with("CLAUDE_CODE_USE_")
-                    && value.and_then(Value::as_str) == Some("0");
-                if supplied(value) && !disabled {
-                    return Err(routing(doc, key));
-                }
-            }
-            if doc.id != target.id && supplied(vars.get(profile.auth.other())) {
-                return Err(routing(doc, profile.auth.other()));
-            }
-            if higher {
-                for (key, new) in [(BASE_URL, profile.base_url.as_str()), (profile.auth.key(), profile.credential.as_str())] {
-                    if let Some(current) = vars.get(key) {
-                        if current.as_str() != Some(new) {
-                            return Err(routing(doc, key));
-                        }
-                    }
-                }
-            }
-        }
-        higher |= doc.id == target.id;
-    }
-    Ok(())
-}
-
-fn supplied(value: Option<&Value>) -> bool {
-    value.is_some_and(|value| value.as_str().is_none_or(|text| !text.trim().is_empty()))
-}
-
-fn routing(doc: &Document, key: &str) -> Error {
-    Error::new("providerRouting", format!("Resolve {key} in {} before applying this provider.", doc.path.display()))
-}
-
 fn profile_from_draft(draft: ProfileDraft, previous: Option<&Profile>) -> Result<Profile> {
     let base = resolved_base(draft.base_url.as_deref(), previous)?;
     let base_url = normalized_base(&base).to_owned();
@@ -419,30 +453,95 @@ fn profile_from_draft(draft: ProfileDraft, previous: Option<&Profile>) -> Result
         Some(value) => value,
         None => saved_credential(previous, &base_url, draft.auth)?.to_owned(),
     };
-    let profile = Profile {
+    let mut profile = Profile {
         name: draft.name.trim().to_owned(),
         base_url,
         auth: draft.auth,
         credential,
         model: draft.model.map(|value| value.trim().to_owned()).filter(|value| !value.is_empty()),
+        models: draft.models,
+        force_max_effort: draft.force_max_effort,
     };
+    profile.include_legacy_model();
     profile.validate()?;
     Ok(profile)
 }
 
 impl Profile {
+    fn include_legacy_model(&mut self) {
+        if self.models.is_empty() && let Some(id) = &self.model {
+            self.models.push(ProfileModel {
+                id: id.clone(), label: None, behaves_as: None, effort_level: None,
+                auto_compact_window: None, max_input_tokens: None, max_output_tokens: None,
+            });
+        }
+    }
+
     fn validate(&self) -> Result<()> {
         validate_name(&self.name)?;
         validate_credential(&self.credential)?;
-        validate_model(self.model.as_deref())?;
         let credential = self.credential.as_str();
-        if self.base_url.contains(credential) || self.name.contains(credential)
-            || self.model.as_deref().is_some_and(|value| value.contains(credential))
-        {
-            return Err(invalid("Keep the credential in the credential field, not in the name, address, or model ID."));
+        if self.base_url.contains(credential) || self.name.contains(credential) {
+            return Err(invalid("Keep the credential in the credential field, not in the name or address."));
+        }
+        if self.models.len() > binding::MODEL_LIMIT {
+            return Err(invalid("Save at most 100 models per profile."));
+        }
+        let mut ids = BTreeSet::new();
+        let mut settings_keys = BTreeSet::new();
+        for row in &self.models {
+            if !valid_model_id(&row.id) || !ids.insert(row.id.as_str()) {
+                return Err(invalid("Model IDs must be valid and unique within a profile."));
+            }
+            if let Some(label) = row.label.as_deref() {
+                validate_name(label)?;
+            }
+            if row.behaves_as.as_deref().is_some_and(|id| canonical_key(id) != Some(id)) {
+                return Err(invalid("Use a canonical Claude model ID for the capability mapping."));
+            }
+            if std::iter::once(row.id.as_str()).chain(row.label.as_deref()).chain(row.behaves_as.as_deref())
+                .any(|value| value.contains(credential))
+            {
+                return Err(invalid("Keep the credential out of model IDs and labels."));
+            }
+            if row.effort_level.as_deref().is_some_and(|level| !schema::EFFORT.contains(&level))
+                || row.auto_compact_window.as_ref().is_some_and(|value| !schema::valid_compact_window(value))
+            {
+                return Err(invalid("Invalid model effort or compaction threshold."));
+            }
+            if row.effort_level.is_some() || row.auto_compact_window.is_some() {
+                let key = row.settings_key().ok_or_else(|| invalid("Set a canonical Claude model mapping to write effort or compaction for this model."))?;
+                if !settings_keys.insert(key) {
+                    return Err(invalid("Only one row can configure effort or compaction for each canonical model key."));
+                }
+            }
+            if [row.max_input_tokens, row.max_output_tokens].into_iter().flatten().any(|n| !(1..=9_007_199_254_740_991).contains(&n)) {
+                return Err(invalid("Token capacity notes must be positive safe integers."));
+            }
+        }
+        if self.model.as_deref().is_some_and(|id| !ids.contains(id)) {
+            return Err(invalid("Choose the default from the models in this profile."));
         }
         Ok(())
     }
+}
+
+impl ProfileModel {
+    fn settings_key(&self) -> Option<&str> {
+        self.behaves_as.as_deref().or_else(|| canonical_key(self.id.strip_suffix("[1m]").unwrap_or(&self.id)))
+    }
+}
+
+fn canonical_key(id: &str) -> Option<&str> {
+    // Only derive a key from an unambiguous canonical spelling, not a gateway
+    // alias or dated snapshot. Claude Code decides if it recognizes the ID.
+    let (family, version) = id.strip_prefix("claude-")?.split_once('-')?;
+    if !matches!(family, "opus" | "sonnet" | "haiku" | "fable" | "mythos") {
+        return None;
+    }
+    let short_number = |part: &str| !part.is_empty() && part.len() <= 2 && part.bytes().all(|b| b.is_ascii_digit());
+    let mut parts = version.split('-');
+    (parts.next().is_some_and(short_number) && parts.next().is_none_or(short_number) && parts.next().is_none()).then_some(id)
 }
 
 fn saved_credential<'a>(previous: Option<&'a Profile>, base: &str, auth: Auth) -> Result<&'a str> {
@@ -452,7 +551,7 @@ fn saved_credential<'a>(previous: Option<&'a Profile>, base: &str, auth: Auth) -
 }
 
 fn get_profile<'a>(data: &'a Contents, id: &str) -> Result<&'a Profile> {
-    data.profiles.get(id).ok_or_else(|| Error::new("conflict", "The provider profile changed. Reload the list."))
+    data.profiles.get(id).ok_or_else(|| Error::conflict_because(ConflictReason::Profile))
 }
 
 fn valid_id(id: &str) -> bool {
@@ -475,13 +574,6 @@ fn validate_credential(credential: &str) -> Result<()> {
 
 pub fn valid_model_id(model: &str) -> bool {
     !model.is_empty() && model.len() <= 256 && model.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:/+@[]#~".contains(&b))
-}
-
-fn validate_model(model: Option<&str>) -> Result<()> {
-    if model.is_some_and(|id| !valid_model_id(id)) {
-        return Err(invalid("Enter a model ID without spaces or leave it blank."));
-    }
-    Ok(())
 }
 
 fn resolved_base(value: Option<&str>, previous: Option<&Profile>) -> Result<Url> {
@@ -522,6 +614,13 @@ fn checked_base(value: &str) -> Result<Url> {
         return Err(Error::new("providerAddress", "Enter the gateway base URL before /v1."));
     }
     Ok(url)
+}
+
+fn check_size(text: &str) -> Result<()> {
+    if text.len() > STORE_LIMIT {
+        return Err(invalid("The provider file exceeds its size limit."));
+    }
+    Ok(())
 }
 
 fn invalid(message: &str) -> Error {

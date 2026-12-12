@@ -56,17 +56,17 @@ export function Overview({ snapshot, zh, choose, refresh, navigate }: {
     projectMcpAncestors: "MCP files also exist above the launch directory. The list shows their file origins.",
   };
 
+  function relatedPath(path: string | null, fallback: string, compareGitRoot = false) {
+    if (path === null) return fallback;
+    if (path === snapshot.project) return <span title={path}>{zh ? "同启动目录" : "Same as launch directory"}</span>;
+    if (compareGitRoot && path === snapshot.gitRoot) return <span title={path}>{zh ? "同 Git 根目录" : "Same as Git root"}</span>;
+    return <span className="font-mono [overflow-wrap:anywhere]">{path}</span>;
+  }
+
   return (
-    <PageContainer title={t.nav.overview} description={snapshot.project} actions={
+    <PageContainer title={t.nav.overview} actions={
       <Button variant="ghost" size="sm" onClick={refresh}><RotateCcw size={14} />{t.common.refresh}</Button>
     }>
-      <div className="flex min-w-0 items-center gap-2 text-[12px] text-[var(--color-fg-subtle)]">
-        <span className="truncate font-mono" title={snapshot.project}>{snapshot.project}</span>
-        <IconButton label={zh ? "复制项目路径" : "Copy project path"} onClick={async () => {
-          try { await navigator.clipboard.writeText(snapshot.project); toast.success(zh ? "已复制" : "Copied"); }
-          catch { toast.error(zh ? "无法复制项目路径" : "Could not copy the project path"); }
-        }}><Copy size={14} /></IconButton>
-      </div>
       <div className="grid grid-cols-2 gap-4 md:grid-cols-3">
         {statCards.map((s) => (
           <button key={s.label} type="button" onClick={() => navigate(s.to)} title={s.value}
@@ -81,9 +81,17 @@ export function Overview({ snapshot, zh, choose, refresh, navigate }: {
           <Button size="sm" variant="ghost" onClick={choose}><FolderOpen size={14} />{zh ? "选择项目" : "Choose project"}</Button>
         }>
           <KeyValue rows={[
-            [zh ? "启动目录" : "Launch directory", <span className="font-mono">{snapshot.project}</span>],
-            [zh ? "Git 根目录" : "Git root", snapshot.gitRoot ?? "—"],
-            [zh ? "本地 MCP 项目键" : "Local MCP project key", <span className="font-mono">{snapshot.stateKey ?? (zh ? "未知" : "Unknown")}</span>],
+            [zh ? "启动目录" : "Launch directory", (
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className="font-mono [overflow-wrap:anywhere]">{snapshot.project}</span>
+                <IconButton className="h-7 w-7 shrink-0" label={zh ? "复制项目路径" : "Copy project path"} onClick={async () => {
+                  try { await navigator.clipboard.writeText(snapshot.project); toast.success(zh ? "已复制" : "Copied"); }
+                  catch { toast.error(zh ? "无法复制项目路径" : "Could not copy the project path"); }
+                }}><Copy size={14} /></IconButton>
+              </span>
+            )],
+            [zh ? "Git 根目录" : "Git root", relatedPath(snapshot.gitRoot, "—")],
+            [zh ? "本地 MCP 项目键" : "Local MCP project key", relatedPath(snapshot.stateKey, zh ? "未知" : "Unknown", true)],
             [zh ? "已记录的信任" : "Trust on disk", <Badge tone={snapshot.trust === "trusted" ? "ok" : "neutral"}>{trust}</Badge>],
           ]} />
         </Card>

@@ -1,4 +1,4 @@
-export type Preference = "theme" | "palette" | "font" | "locale" | "sidebar";
+export type Preference = "theme" | "palette" | "font" | "locale" | "sidebar" | "providerScope";
 export type ThemePref = "dark" | "light";
 export type FontPref = "ChillRoundM" | "system";
 

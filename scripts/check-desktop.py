@@ -91,7 +91,9 @@ def has(label, *roles, **options):
 
 def click(label, *roles, **options):
     # WebKit exposes controls before page and Collapse transitions finish.
-    time.sleep(0.4)
+    # The longest UI transition is 520 ms; wait it out so a leaving panel
+    # cannot swallow the click.
+    time.sleep(0.8)
     node = has(label, *roles, enabled=True, **options)
     bounds = node.get_extents(Atspi.CoordType.SCREEN)
     assert bounds.width > 0 and bounds.height > 0, f"No hit area: {label}"
@@ -103,7 +105,7 @@ def click(label, *roles, **options):
 
 
 def replace(label, text, **options):
-    click(label, "entry", "text", **options)
+    click(label, "entry", "text", "password text", **options)
     key("ctrl+a")
     type_text(text)
 
@@ -245,7 +247,7 @@ has("Confirm save", "dialog")
 external = shared.read_bytes().replace(b'"model":"opus"', b'"model":"external"')
 shared.write_bytes(external)
 confirm_save(shared, "model")
-visible_text("The file or destination changed after loading")
+visible_text("Reload before continuing")
 assert shared.read_bytes() == external
 capture("settings-conflict-light")
 click("Reload", "button")
@@ -277,3 +279,47 @@ wait_for(match(f"Choose project folder: {root / 'other'}", ("button",)), "Native
 assert not list((root / "other").iterdir())
 assert all(path.read_bytes() == data for path, data in current.items())
 passed("Native folder chooser switched the launch target without writing configuration.")
+
+click("Providers", "button")
+has("Providers", "heading")
+click("New provider", "button")
+has("New provider", "dialog")
+replace("Profile name", "Fixture Route")
+replace("Gateway base URL", "https://new.example.invalid", contains=True)
+replace("Bearer Token", "fixture-new-token", contains=True)
+click("Save profile", "button")
+click("Save profile", "button", dialog="Confirm profile save")
+wait_for(lambda: not match("Confirm profile save", ("dialog",))(), "Profile save confirmation stayed open")
+has("Enable Fixture Route", "button")
+
+route_before = user.read_bytes()
+click("Enable Fixture Route", "button")
+has("Confirm: Enable", "dialog")
+visible_text("already exists and is not controlled by this app")
+assert user.read_bytes() == route_before, "Refused enable changed user settings"
+capture("provider-existing-light")
+
+click("Replace existing fields", "button")
+visible_text("Replace or adopt")
+visible_text("env › ANTHROPIC_BASE_URL")
+click("Enable", "button", dialog="Confirm: Enable")
+wait_for(lambda: not match("Confirm: Enable", ("dialog",))(), "Enable confirmation stayed open")
+visible_text("Written to file")
+actual = json.loads(user.read_text())
+assert actual["env"]["ANTHROPIC_BASE_URL"] == "https://new.example.invalid"
+assert actual["env"]["ANTHROPIC_AUTH_TOKEN"] == "fixture-new-token"
+assert actual["env"]["FIXTURE_TOKEN"] == "not-a-real-secret"
+assert actual["model"] == "sonnet"
+assert "fixture-old-token" not in user.read_text()
+capture("provider-applied-light")
+
+click("Disconnect", "button")
+has("Confirm: Disconnect", "dialog")
+click("Disconnect", "button", dialog="Confirm: Disconnect")
+wait_for(lambda: not match("Confirm: Disconnect", ("dialog",))(), "Disconnect confirmation stayed open")
+actual = json.loads(user.read_text())
+assert "ANTHROPIC_BASE_URL" not in actual["env"]
+assert "ANTHROPIC_AUTH_TOKEN" not in actual["env"]
+assert actual["env"]["FIXTURE_TOKEN"] == "not-a-real-secret"
+assert actual["model"] == "sonnet"
+passed("Provider: default refusal left the existing user route untouched; explicit takeover previewed and replaced it, and disconnect removed only the recorded fields.")

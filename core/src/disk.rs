@@ -1,4 +1,4 @@
-use crate::{Error, Result};
+use crate::{ConflictReason, Error, Result};
 use serde_json::Value;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read, Write};
@@ -124,7 +124,7 @@ pub(crate) fn read(path: &Path, limit: usize) -> Result<Option<FileContents>> {
         .metadata()
         .map_err(|e| Error::io("Cannot inspect file", &e))?;
     if !is_regular(&meta) || tag(&meta) != tag(&initial) {
-        return Err(Error::conflict());
+        return Err(Error::conflict_because(ConflictReason::FileMetadata).at(path));
     }
     if meta.len() > limit as u64 {
         return Err(Error::new(
@@ -141,7 +141,7 @@ pub(crate) fn read(path: &Path, limit: usize) -> Result<Option<FileContents>> {
         .metadata()
         .map_err(|e| Error::io("Cannot inspect file", &e))?;
     if tag(&end) != tag(&meta) || end.len() != bytes.len() as u64 {
-        return Err(Error::conflict());
+        return Err(Error::conflict_because(ConflictReason::FileRead).at(path));
     }
     if bytes.len() > limit {
         return Err(Error::new(
@@ -167,15 +167,18 @@ pub(crate) fn read(path: &Path, limit: usize) -> Result<Option<FileContents>> {
 }
 
 pub(crate) fn unchanged(path: &Path, loaded: Option<&FileContents>) -> Result<()> {
-    let actual = read(path, MAX_BYTES).map_err(|_| Error::conflict())?;
+    let conflict = |reason| Error::conflict_because(reason).at(path);
+    let actual = read(path, MAX_BYTES).map_err(|_| conflict(ConflictReason::FileRead))?;
     match (loaded, actual) {
         (None, None) => Ok(()),
-        (Some(old), Some(now))
-            if old.tag == now.tag && old.text == now.text && old.permissions == now.permissions =>
-        {
-            Ok(())
+        (Some(old), Some(now)) if old.text == now.text => {
+            if old.tag == now.tag && old.permissions == now.permissions {
+                Ok(())
+            } else {
+                Err(conflict(ConflictReason::FileMetadata))
+            }
         }
-        _ => Err(Error::conflict()),
+        _ => Err(conflict(ConflictReason::FileContents)),
     }
 }
 
@@ -239,6 +242,30 @@ pub(crate) fn create_private_dir(path: &Path) -> Result<()> {
     check_private(path, true)
 }
 
+// Lock a stable private file, not the JSON inode that atomic replacement changes.
+// This serializes cooperating app instances, not writes by the CLI or other editors.
+pub(crate) fn lock_private(path: &Path) -> Result<File> {
+    check_private(path, false)?;
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path).map_err(|e| Error::io("Cannot open provider lock", &e))?;
+    let opened = file.metadata().map_err(|e| Error::io("Cannot inspect provider lock", &e))?;
+    check_private(path, false)?;
+    if !is_regular(&opened) || !checked_path(path)?.is_some_and(|m| tag(&m) == tag(&opened)) {
+        return Err(Error::conflict_because(ConflictReason::FileMetadata).at(path));
+    }
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(fs::TryLockError::WouldBlock) => Err(Error::new("providerBusy", "Another app window is updating providers. Reload and try again.")),
+        Err(fs::TryLockError::Error(e)) => Err(Error::io("Cannot lock provider records", &e)),
+    }
+}
+
 pub(crate) fn store(path: &Path, loaded: Option<&FileContents>, text: &str) -> Result<()> {
     write(path, loaded, text, false)
 }
@@ -279,9 +306,9 @@ fn write(path: &Path, loaded: Option<&FileContents>, text: &str, private: bool) 
     };
     result.map_err(|e| {
         if e.error.kind() == io::ErrorKind::AlreadyExists {
-            Error::conflict()
+            Error::conflict_because(ConflictReason::FileContents).at(path)
         } else {
-            Error::io("Cannot replace configuration file", &e.error)
+            Error::io("Cannot replace configuration file", &e.error).at(path)
         }
     })?;
     // Replacement has already happened; do not report a failed save if directory sync is unsupported.

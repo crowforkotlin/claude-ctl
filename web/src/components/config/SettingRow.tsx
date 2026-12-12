@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { RotateCcw } from "lucide-react";
-import { Badge, Button, IconButton, Input, Select, Switch, Textarea } from "../ui";
+import { Badge, Button, Field, IconButton, Input, Select, Switch, Textarea } from "../ui";
+import { cn } from "../../lib/cn";
 import { scopeLabel, type Change, type ConfigPageProps, type Definition, type Json, type SettingPreview, type Source } from "../../lib/config";
 import { canWriteSettingsFile } from "./SourcePicker";
 
@@ -40,10 +41,11 @@ interface RowProps extends Pick<ConfigPageProps, "zh" | "save" | "reveal"> {
   definition: Definition;
   preview?: SettingPreview;
   index: number;
+  animate?: boolean;
   children?: ReactNode;
 }
 
-export function SettingRow({ source, sources, definition, preview, index, zh, save, reveal, children }: RowProps) {
+export function SettingRow({ source, sources, definition, preview, index, animate = true, zh, save, reveal, children }: RowProps) {
   const path = definition.key.split(".");
   const value = valueAt(source.data ?? undefined, path);
   const configured = value !== undefined;
@@ -60,7 +62,9 @@ export function SettingRow({ source, sources, definition, preview, index, zh, sa
   const choices = definition.key === "permissions.defaultMode" && (scope === "project" || scope === "local")
     ? definition.choices.filter((choice) => choice !== "auto" && choice !== "bypassPermissions")
     : definition.choices;
-  const isCompound = ["object", "strings", "rules", "hooks"].includes(definition.kind);
+  const isAttribution = definition.kind === "attribution";
+  const isObjectSetting = definition.kind === "object" || definition.kind === "hooks" || isAttribution;
+  const isCompound = isObjectSetting || definition.kind === "strings" || definition.kind === "rules";
   const jsonControl = isCompound || value === MASK || isJsonObject(value) || Array.isArray(value) || value === null;
   const [text, setText] = useState(() => !jsonControl && (typeof value === "string" || typeof value === "number") ? String(value) : "");
   const [json, setJson] = useState<{ text: string; original: string }>();
@@ -82,7 +86,8 @@ export function SettingRow({ source, sources, definition, preview, index, zh, sa
     setBusy(true);
     try {
       // Source.data is a preview, including for lists. Never seed a patch from it.
-      const raw = configured ? await reveal(source.id, path) : definition.kind === "object" || definition.kind === "hooks" ? "{}" : "[]";
+      const initial = definition.key === "spinnerVerbs" ? '{\n  "mode": "append",\n  "verbs": []\n}' : isObjectSetting ? "{}" : "[]";
+      const raw = configured ? await reveal(source.id, path) : initial;
       if (raw === null) {
         setError(zh ? "没有可显示的值。请重新加载。" : "There is no value to reveal. Reload the file.");
       } else {
@@ -112,13 +117,18 @@ export function SettingRow({ source, sources, definition, preview, index, zh, sa
       setError(zh ? "请输入有效的 JSON。" : "Enter valid JSON.");
       return;
     }
-    const valid = definition.kind === "strings" || definition.kind === "rules"
-      ? Array.isArray(parsed) && parsed.every((item) => typeof item === "string")
-      : definition.kind === "object" || definition.kind === "hooks"
-        ? isJsonObject(parsed) && (definition.key !== "env" || Object.values(parsed).every((item) => typeof item === "string"))
-        : definition.kind === "boolean" ? typeof parsed === "boolean"
-          : definition.kind === "integer" ? integerValid(raw, minimum)
-            : typeof parsed === "string" && !!parsed.trim() && (definition.kind !== "enum" || choices.includes(parsed));
+    const valid = isAttribution
+      ? parsed === false || (isJsonObject(parsed)
+        && (parsed.commit === undefined || typeof parsed.commit === "string")
+        && (parsed.pr === undefined || typeof parsed.pr === "string")
+        && (parsed.sessionUrl === undefined || typeof parsed.sessionUrl === "boolean"))
+      : definition.kind === "strings" || definition.kind === "rules"
+        ? Array.isArray(parsed) && parsed.every((item) => typeof item === "string")
+        : isObjectSetting
+          ? isJsonObject(parsed) && (definition.key !== "env" || Object.values(parsed).every((item) => typeof item === "string"))
+          : definition.kind === "boolean" ? typeof parsed === "boolean"
+            : definition.kind === "integer" ? integerValid(raw, minimum)
+              : typeof parsed === "string" && !!parsed.trim() && (definition.kind !== "enum" || choices.includes(parsed));
     if (!valid) {
       setError(definition.kind === "integer" ? integerError
         : (zh ? "JSON 值不符合该设置的类型或选项。" : "The JSON value does not match this setting’s type or choices."));
@@ -134,8 +144,8 @@ export function SettingRow({ source, sources, definition, preview, index, zh, sa
 
   return (
     <div
-      style={{ ["--list-index" as string]: Math.min(index, 12) }}
-      className="list-in group border-b border-[var(--color-border)] px-4 py-3.5 last:border-b-0 transition-colors duration-[var(--dur-short)] hover:bg-[color-mix(in_srgb,var(--color-fg)_4%,transparent)]"
+      style={animate ? { ["--list-index" as string]: Math.min(index, 12) } : undefined}
+      className={cn("group border-b border-[var(--color-border)] px-4 py-3.5 last:border-b-0 transition-colors duration-[var(--dur-short)] hover:bg-[color-mix(in_srgb,var(--color-fg)_4%,transparent)]", animate && "list-in")}
     >
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-4">
         <div className="min-w-0 flex-1">
@@ -162,7 +172,7 @@ export function SettingRow({ source, sources, definition, preview, index, zh, sa
               <Button size="sm" variant="tonal" disabled={busy} onClick={() => void openJson()}>
                 {configured ? (zh ? "显示 JSON" : "Reveal JSON") : (zh ? "设置 JSON" : "Set JSON")}
               </Button>
-            ) : configured && (
+            ) : configured && !isAttribution && (
               <Badge>{value === null ? "null" : (zh ? "值已隐藏" : "Value hidden")}</Badge>
             ))
           ) : definition.kind === "boolean" && typeof value === "boolean" ? (
@@ -206,8 +216,14 @@ export function SettingRow({ source, sources, definition, preview, index, zh, sa
         </div>
       </div>
 
+      {isAttribution && !json && <AttributionFields {...{ value, editable, busy, zh, submit }} />}
       {json && (
         <div className="mt-3 flex flex-col gap-2 rounded-[var(--radius-md)] border border-[var(--color-border)] p-3">
+          {isAttribution && value === false && (
+            <p className="text-[12px] text-[var(--color-fg-muted)]">{zh
+              ? '此文件用 false 关闭全部三项。改成对象时，若要继续隐藏全部三项，请保留 commit: ""、pr: "" 和 sessionUrl: false。'
+              : 'This file uses false to hide all three. To keep them hidden when replacing it with an object, keep commit: "", pr: "", and sessionUrl: false.'}</p>
+          )}
           {configured && <p className="text-[11px] text-[var(--color-fg-subtle)]">{zh ? "此值可能包含敏感信息。隐藏会丢弃未保存的修改。" : "This value may contain secrets. Hiding discards unsaved changes."}</p>}
           <Textarea aria-label={definition.key} className="font-mono" spellCheck={false} autoComplete="off" rows={4}
             value={json.text} readOnly={!editable || busy} onChange={(e) => {
@@ -225,6 +241,71 @@ export function SettingRow({ source, sources, definition, preview, index, zh, sa
       )}
       {error && <p role="alert" className="mt-2 text-[11px] text-[var(--color-danger)]">{error}</p>}
       {children}
+    </div>
+  );
+}
+
+const attributionFields = [
+  ["commit", "提交署名", "Commit attribution"],
+  ["pr", "PR 署名", "PR attribution"],
+  ["sessionUrl", "云端会话链接", "Cloud session link"],
+] as const;
+
+function AttributionFields({ value, editable, busy, zh, submit }: {
+  value: Json | undefined;
+  editable: boolean;
+  busy: boolean;
+  zh: boolean;
+  submit: (change: Change) => Promise<void>;
+}) {
+  if (value === false) {
+    const label = zh ? "此文件已关闭全部三项。" : "This file hides all three.";
+    return <p className="mt-2 text-[12px] text-[var(--color-fg-muted)]">{label}{editable && (zh
+      ? "可通过 JSON 改为分别设置。"
+      : " Use JSON to set each part separately.")}</p>;
+  }
+  if (value !== undefined && !isJsonObject(value)) {
+    return <p className="mt-2 text-[12px] text-[var(--color-fg-muted)]">{zh
+      ? "此值不是可逐项编辑的署名设置。"
+      : "This value cannot be edited part by part."}</p>;
+  }
+
+  return (
+    <div className="mt-3 flex flex-col gap-2">
+      <div className="grid gap-2 sm:grid-cols-3">
+        {attributionFields.map(([key, cnLabel, enLabel]) => {
+          const stored = valueAt(value, [key]);
+          const link = key === "sessionUrl";
+          const current = stored === undefined ? "unset"
+            : stored === (link ? false : "") ? "off"
+              : link && stored === true ? "on" : "masked";
+          const label = zh ? cnLabel : enLabel;
+          return (
+            <Field key={key} label={label}>
+              <Select aria-label={label} className="w-full" value={current} disabled={!editable || busy || current === "masked"}
+                onChange={(event) => {
+                  const next = event.target.value;
+                  if (next === current) return;
+                  const path = ["attribution", key];
+                  if (next === "unset" && stored !== undefined) void submit({ kind: "remove", path });
+                  else if (next === "off" || (link && next === "on")) {
+                    void submit({ kind: "set", path, json: link ? String(next === "on") : '""' });
+                  }
+                }}>
+                <option value="unset">{zh ? "未设置" : "Not set"}</option>
+                <option value="off">{zh ? "不添加" : "Omit"}</option>
+                {link && <option value="on">{zh ? "添加" : "Include"}</option>}
+                {current === "masked" && <option value="masked" disabled>{zh ? "已设置 · 原值隐藏" : "Set · value hidden"}</option>}
+              </Select>
+            </Field>
+          );
+        })}
+      </div>
+      <p className="text-[11px] text-[var(--color-fg-subtle)]">{editable ? (zh
+        ? "只显示此文件的值。选「未设置」可移除该项；自定义文本请通过 JSON 编辑。"
+        : "These are values in this file only. Choose Not set to remove a field. Edit custom text via JSON.") : (zh
+        ? "此处只显示该文件的值。"
+        : "These are values in this file only.")}</p>
     </div>
   );
 }

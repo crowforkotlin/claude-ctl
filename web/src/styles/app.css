@@ -488,8 +488,13 @@
   animation-delay: min(calc(var(--list-index, 0) * 18ms), 220ms);
 }
 
+.section-enter {
+  animation: list-in var(--dur-short) var(--ease-decelerate) backwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .page-enter,
+  .section-enter,
   .dialog-in,
   .scrim-in,
   .list-in,

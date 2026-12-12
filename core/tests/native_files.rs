@@ -1,6 +1,6 @@
 use claude_ctl_core::{
     Change, Store,
-    providers::{AddressInput, Auth, ProbeInput, ProfileChange, ProfileDraft},
+    providers::{AddressInput, Auth, ProbeInput, ProfileChange, ProfileDraft, ProfileModel, TargetAction},
 };
 use serde_json::{Value, json};
 use std::{
@@ -141,6 +141,94 @@ fn settings_patch_only_changes_the_selected_scope_and_preserves_unknown_bytes() 
             .unwrap(),
         Some(get(&local))
     );
+}
+
+#[test]
+fn attribution_changes_one_field_without_revealing_or_replacing_custom_text() {
+    let mut f = Fixture::new(false);
+    let path = f.config.join("settings.json");
+    let original = r#"{ "attribution": { "commit": "fixture-private-attribution", "pr": "fixture-old-pr", "sessionUrl": true, "future": { "wide": 9007199254740993 } }, "includeCoAuthoredBy": false }"#;
+    put(&path, original);
+    let (generation, snapshot) = f.read();
+    assert!(!snapshot.to_string().contains("fixture-private-attribution"));
+    assert!(!snapshot.to_string().contains("fixture-old-pr"));
+    assert_eq!(
+        source(&snapshot, "user-settings")["data"]["attribution"]["sessionUrl"],
+        true
+    );
+
+    let saved = f
+        .app
+        .save(generation, "user-settings", &set(&["attribution", "pr"], "\"\""))
+        .unwrap();
+    assert_eq!(get(&path), original.replace("\"fixture-old-pr\"", "\"\""));
+    let saved_json = serde_json::to_value(&saved).unwrap();
+    assert_eq!(source(&saved_json, "user-settings")["data"]["attribution"]["pr"], "");
+
+    f.app
+        .save(saved.generation, "user-settings", &remove(&["attribution", "pr"]))
+        .unwrap();
+    let data = read_json(&path);
+    assert!(data["attribution"].get("pr").is_none());
+    assert_eq!(data["attribution"]["commit"], "fixture-private-attribution");
+    assert_eq!(data["attribution"]["future"]["wide"], 9007199254740993_u64);
+    assert_eq!(data["includeCoAuthoredBy"], false);
+}
+
+#[test]
+fn attribution_accepts_native_false_but_rejects_invalid_types() {
+    let mut f = Fixture::new(false);
+    let path = f.config.join("settings.json");
+    let (generation, _) = f.read();
+    let saved = f.app.save(generation, "user-settings", &set(&["attribution"], "false")).unwrap();
+    let saved_json = serde_json::to_value(&saved).unwrap();
+    assert_eq!(source(&saved_json, "user-settings")["data"]["attribution"], false);
+    let before = get(&path);
+
+    let invalid = [
+        set(&["attribution"], "true"),
+        set(&["attribution"], r#"{"commit":false}"#),
+        set(&["attribution"], r#"{"pr":null}"#),
+        set(&["attribution"], r#"{"sessionUrl":"false"}"#),
+        set(&["attribution", "commit"], "\"\""),
+    ];
+    for edit in invalid {
+        let error = f.app.save(saved.generation, "user-settings", &edit).err().unwrap();
+        assert_eq!(error.code, "invalidValue");
+        assert_eq!(get(&path), before);
+    }
+    let raw = r#"{"commit":"","pr":"","sessionUrl":false}"#;
+    f.app.save(saved.generation, "user-settings", &set(&["attribution"], raw)).unwrap();
+    assert_eq!(read_json(&path)["attribution"], serde_json::from_str::<Value>(raw).unwrap());
+}
+
+#[test]
+fn plans_path_and_spinner_verbs_validate_only_when_edited() {
+    let mut f = Fixture::new(false);
+    let path = f.project.join(".claude/settings.json");
+    let original = r#"{"plansDirectory":"../old-plans","spinnerVerbs":{"mode":"append","verbs":["One"],"future":1.00e-2},"future":42}"#;
+    put(&path, original);
+    let (generation, _) = f.read();
+    let saved = f.app
+        .save(generation, "project-settings", &set(&["spinnerVerbs", "verbs"], "[]"))
+        .unwrap();
+    let before = original.replace(r#"["One"]"#, "[]");
+    assert_eq!(get(&path), before);
+    let invalid = [
+        set(&["spinnerVerbs"], r#"{"verbs":[]}"#),
+        set(&["spinnerVerbs", "mode"], r#""prepend""#),
+        set(&["spinnerVerbs", "verbs"], "[2]"),
+        set(&["plansDirectory"], r#""plans/../../outside""#),
+        set(&["plansDirectory"], r#""/absolute/plans""#),
+        set(&["plansDirectory"], "null"),
+    ];
+    for edit in invalid {
+        let error = f.app.save(saved.generation, "project-settings", &edit).err().unwrap();
+        assert_eq!(error.code, "invalidValue");
+        assert_eq!(get(&path), before);
+    }
+    f.app.save(saved.generation, "project-settings", &set(&["plansDirectory"], r#""./docs/plans""#)).unwrap();
+    assert_eq!(get(&path), before.replace("../old-plans", "./docs/plans"));
 }
 
 #[test]
@@ -689,8 +777,32 @@ fn provider(name: &str, url: &str, auth: Auth, credential: &str, model: Option<&
             auth,
             credential: Some(credential.into()),
             model: model.map(str::to_owned),
+            models: vec![],
+            force_max_effort: false,
         },
     }
+}
+
+fn apply(id: &str) -> TargetAction {
+    TargetAction::Apply { id: id.into(), replace_existing: false }
+}
+
+fn apply_replace(id: &str) -> TargetAction {
+    TargetAction::Apply { id: id.into(), replace_existing: true }
+}
+
+fn provider_target<'a>(snapshot: &'a Value, source: &str) -> &'a Value {
+    snapshot["providers"]["targets"].as_array().unwrap().iter()
+        .find(|target| target["sourceId"] == source).unwrap()
+}
+
+fn provider_conflict(error: claude_ctl_core::Error, reason: &str, path: &Path) {
+    let error = serde_json::to_value(error).unwrap();
+    assert_eq!(error["code"], "conflict");
+    assert_eq!(error["conflictReason"], reason);
+    assert_eq!(error["path"], path.to_str().unwrap());
+    assert!(!error.to_string().contains("fixture-first-token"));
+    assert!(!error.to_string().contains("first.example.invalid"));
 }
 
 #[test]
@@ -702,7 +814,7 @@ fn provider_profiles_do_not_change_native_settings_until_applied() {
     let local = f.project.join(".claude/settings.local.json");
     let user_original = r#"{"model":"haiku"}"#;
     let shared_original = r#"{"env":{"FIXTURE_FLAG":"preserve"}}"#;
-    let local_original = "{\"unknown\": 9007199254740993, \"env\": {\"OTHER\": \"keep\"}, \"model\":\"sonnet\"}\n";
+    let local_original = "{\"unknown\": 9007199254740993, \"env\": {\"OTHER\": \"keep\"}}\n";
     put(&user, user_original);
     put(&shared, shared_original);
     put(&local, local_original);
@@ -725,30 +837,57 @@ fn provider_profiles_do_not_change_native_settings_until_applied() {
     assert_eq!(listed["providers"]["profiles"].as_array().unwrap().len(), 2);
     assert!(!listed.to_string().contains("fixture-first-token"));
     assert!(!listed.to_string().contains("first.example.invalid"));
-    assert_eq!(f.app.apply_provider(generation, "project-settings", "1").err().unwrap().code, "blocked");
+    assert_eq!(f.app.update_provider_target(generation, "project-settings", &apply("1")).err().unwrap().code, "blocked");
+    let plan = f.app.preview_provider_target(generation, "local-settings", &apply("1")).unwrap();
+    let plan = serde_json::to_value(plan).unwrap();
+    assert_eq!(plan["settingsPath"], source(&listed, "local-settings")["path"]);
+    assert_eq!(plan["recordPath"], library.to_str().unwrap());
+    assert_eq!(plan["fields"], json!([
+        {"path": ["env", "ANTHROPIC_AUTH_TOKEN"], "remove": false, "replace": false},
+        {"path": ["env", "ANTHROPIC_BASE_URL"], "remove": false, "replace": false},
+        {"path": ["model"], "remove": false, "replace": false},
+    ]));
+    assert!(!plan.to_string().contains("fixture-first-token"));
+    assert!(!plan.to_string().contains("first.example.invalid"));
+    assert_eq!(get(&local), local_original);
+    assert_eq!(get(&library), stored);
 
-    let first = f.app.apply_provider(generation, "local-settings", "1").unwrap();
+    let first = f.app.update_provider_target(generation, "local-settings", &apply("1")).unwrap();
     let generation = first.generation;
     let preview = serde_json::to_value(first).unwrap();
     assert_eq!(preview["providers"]["profiles"][0]["matchingFiles"], json!(["local-settings"]));
+    assert_eq!(provider_target(&preview, "local-settings")["status"], "applied");
     assert_eq!(read_json(&local)["env"]["ANTHROPIC_AUTH_TOKEN"], "fixture-first-token");
+    assert_eq!(read_json(&local)["model"], "example/claude-model");
     assert!(!preview.to_string().contains("fixture-first-token"));
-    let second = f.app.apply_provider(generation, "local-settings", "2").unwrap();
+    assert!(!preview.to_string().contains("first.example.invalid"));
+    assert!(!preview.to_string().contains("applications"));
+    assert!(!preview.to_string().contains("hash"));
+    let second = f.app.update_provider_target(generation, "local-settings", &apply("2")).unwrap();
     let actual = read_json(&local);
     assert_eq!(actual["env"], json!({
         "OTHER": "keep",
         "ANTHROPIC_BASE_URL": "https://second.example.invalid",
         "ANTHROPIC_API_KEY": "fixture-second-key"
     }));
-    assert_eq!(actual["model"], "example/claude-model");
+    assert!(actual.get("model").is_none());
     assert!(get(&local).contains("\"unknown\": 9007199254740993"));
+    let profile_store: Value = serde_json::from_str(&stored).unwrap();
+    assert_eq!(read_json(&library)["providers"], profile_store["providers"]);
+    let written = get(&local);
+    let generation = second.generation;
+    assert_eq!(f.app.change_provider(generation, ProfileChange::Delete { id: "2".into() }).err().unwrap().code, "providerInUse");
+    assert_eq!(get(&local), written);
+    let disconnected = f.app.update_provider_target(generation, "local-settings", &TargetAction::Disconnect).unwrap();
+    let actual = read_json(&local);
+    assert_eq!(actual["env"], json!({"OTHER": "keep"}));
+    assert!(!get(&local).contains("fixture-second-key"));
     assert_eq!(get(&user), user_original);
     assert_eq!(get(&shared), shared_original);
-    assert_eq!(get(&library), stored);
     assert!(!f.state.exists());
 
     let written = get(&local);
-    f.app.change_provider(second.generation, ProfileChange::Delete { id: "2".into() }).unwrap();
+    f.app.change_provider(disconnected.generation, ProfileChange::Delete { id: "2".into() }).unwrap();
     assert_eq!(get(&local), written);
     assert!(read_json(&library)["providers"].get("2").is_none());
 }
@@ -772,6 +911,8 @@ fn provider_edit_keeps_unknown_members_and_does_not_reuse_a_credential_at_a_new_
             auth: Auth::Bearer,
             credential: None,
             model: Some("fixture-alias".into()),
+            models: vec![],
+            force_max_effort: false,
         },
     };
     assert_eq!(f.app.change_provider(generation, edit(Some("https://other.example.invalid"))).err().unwrap().code, "providerCredential");
@@ -834,20 +975,20 @@ fn provider_apply_rejects_changed_inputs_and_known_routing_conflicts() {
     )).unwrap();
     let stored = get(&library);
     fs::write(&library, format!("{stored}\n")).unwrap();
-    assert_eq!(f.app.apply_provider(snapshot.generation, "user-settings", "1").err().unwrap().code, "conflict");
+    provider_conflict(f.app.update_provider_target(snapshot.generation, "user-settings", &apply("1")).err().unwrap(), "fileContents", &library);
     assert!(!user.exists());
     let (generation, _) = f.read();
     let drop_in = f.policy.join("managed-settings.d/10-fixture.json");
     put(&drop_in, r#"{"env":{"ANTHROPIC_BASE_URL":"https://managed.example.invalid"}}"#);
-    assert_eq!(f.app.apply_provider(generation, "user-settings", "1").err().unwrap().code, "conflict");
+    provider_conflict(f.app.update_provider_target(generation, "user-settings", &apply("1")).err().unwrap(), "managedInventory", &f.policy);
     let (generation, _) = f.read();
-    assert_eq!(f.app.apply_provider(generation, "user-settings", "1").err().unwrap().code, "providerRouting");
+    assert_eq!(f.app.update_provider_target(generation, "user-settings", &apply("1")).err().unwrap().code, "providerRouting");
     put(&drop_in, "{}");
     let (generation, _) = f.read();
     put(&local, r#"{"env":{"ANTHROPIC_API_KEY":"fixture-other-key"}}"#);
-    assert_eq!(f.app.apply_provider(generation, "user-settings", "1").err().unwrap().code, "conflict");
+    provider_conflict(f.app.update_provider_target(generation, "user-settings", &apply("1")).err().unwrap(), "fileContents", &local);
     let (generation, _) = f.read();
-    assert_eq!(f.app.apply_provider(generation, "user-settings", "1").err().unwrap().code, "providerRouting");
+    assert_eq!(f.app.update_provider_target(generation, "user-settings", &apply("1")).err().unwrap().code, "providerRouting");
     assert!(!user.exists());
 
     fs::write(&library, "{\n invalid").unwrap();
@@ -855,6 +996,588 @@ fn provider_apply_rejects_changed_inputs_and_known_routing_conflicts() {
     assert_eq!(preview["providers"]["issue"]["code"], "invalidJson");
     assert!(f.app.change_provider(generation, ProfileChange::Delete { id: "1".into() }).is_err());
     assert_eq!(get(&library), "{\n invalid");
+}
+
+fn model_entry(id: &str) -> ProfileModel {
+    ProfileModel {
+        id: id.into(),
+        label: None,
+        behaves_as: None,
+        effort_level: None,
+        auto_compact_window: None,
+        max_input_tokens: None,
+        max_output_tokens: None,
+    }
+}
+
+#[test]
+fn provider_preview_requires_fresh_confirmation_after_a_target_edit() {
+    let mut f = Fixture::new(false);
+    let user = f.config.join("settings.json");
+    let library = f.config.join("claude-ctl/providers.json");
+    let original = r#"{"future": 9007199254740993,"env":{"KEEP":"original"}}"#;
+    put(&user, original);
+    let (generation, _) = f.read();
+    let saved = f.app.change_provider(generation, provider(
+        "Fixture Gateway", "https://first.example.invalid", Auth::Bearer, "fixture-first-token", None,
+    )).unwrap();
+    let stored = get(&library);
+    let plan = f.app.preview_provider_target(saved.generation, "user-settings", &apply("1")).unwrap();
+    assert_eq!(plan.settings_path.as_deref(), user.to_str());
+    assert_eq!(get(&user), original);
+    assert_eq!(get(&library), stored);
+
+    let external = original.replace("original", "external");
+    put(&user, &external);
+    provider_conflict(f.app.update_provider_target(saved.generation, "user-settings", &apply("1")).err().unwrap(), "fileContents", &user);
+    assert_eq!(get(&user), external);
+    assert_eq!(get(&library), stored);
+    let (generation, _) = f.read();
+    f.app.preview_provider_target(generation, "user-settings", &apply("1")).unwrap();
+    assert_eq!(get(&user), external);
+    assert_eq!(get(&library), stored);
+    let applied = f.app.update_provider_target(generation, "user-settings", &apply("1")).unwrap();
+    assert_eq!(read_json(&user)["env"]["KEEP"], "external");
+    assert_eq!(read_json(&user)["env"]["ANTHROPIC_AUTH_TOKEN"], "fixture-first-token");
+    assert!(get(&user).contains("9007199254740993"));
+    let stale = f.app.preview_provider_target(generation, "user-settings", &apply("1")).err().unwrap();
+    assert_eq!(serde_json::to_value(stale).unwrap()["conflictReason"], "snapshot");
+    f.app.update_provider_target(applied.generation, "user-settings", &TargetAction::Disconnect).unwrap();
+    assert_eq!(read_json(&user)["env"], json!({"KEEP":"external"}));
+}
+
+#[cfg(unix)]
+#[test]
+fn provider_preview_names_metadata_and_reread_conflicts() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let mut f = Fixture::new(false);
+    let user = f.config.join("settings.json");
+    let original = r#"{"future":true}"#;
+    put(&user, original);
+    fs::set_permissions(&user, fs::Permissions::from_mode(0o640)).unwrap();
+    let (generation, _) = f.read();
+    let saved = f.app.change_provider(generation, provider(
+        "Fixture Gateway", "https://first.example.invalid", Auth::Bearer, "fixture-first-token", None,
+    )).unwrap();
+    fs::set_permissions(&user, fs::Permissions::from_mode(0o600)).unwrap();
+    provider_conflict(f.app.preview_provider_target(saved.generation, "user-settings", &apply("1")).err().unwrap(), "fileMetadata", &user);
+    assert_eq!(get(&user), original);
+
+    // Load the regular file before replacing it. A fresh load of a symlink
+    // is blocked; only a change after loading is a fileRead conflict.
+    let (generation, _) = f.read();
+    let moved = f.config.join("moved-fixture.json");
+    fs::rename(&user, &moved).unwrap();
+    symlink(&moved, &user).unwrap();
+    provider_conflict(f.app.preview_provider_target(generation, "user-settings", &apply("1")).err().unwrap(), "fileRead", &user);
+    assert_eq!(get(&moved), original);
+    assert!(fs::symlink_metadata(&user).unwrap().file_type().is_symlink());
+}
+
+#[test]
+fn provider_max_override_is_user_only_and_changes_only_on_apply() {
+    let mut f = Fixture::new(false);
+    let user = f.config.join("settings.json");
+    let local = f.project.join(".claude/settings.local.json");
+    let original = r#"{"future": 9007199254740993,"env":{"KEEP":"value"}}"#;
+    put(&user, original);
+    let change = |id: Option<&str>, force_max_effort| ProfileChange::Save {
+        id: id.map(str::to_owned),
+        draft: ProfileDraft {
+            name: "Fixture Max".into(), base_url: Some("https://first.example.invalid".into()),
+            auth: Auth::Bearer, credential: Some("fixture-first-token".into()),
+            model: None, models: vec![], force_max_effort,
+        },
+    };
+    let (generation, _) = f.read();
+    let saved = f.app.change_provider(generation, change(None, true)).unwrap();
+    let generation = saved.generation;
+    assert_eq!(serde_json::to_value(saved).unwrap()["providers"]["profiles"][0]["forceMaxEffort"], true);
+    assert_eq!(get(&user), original);
+    assert!(!local.exists());
+    let plan = f.app.preview_provider_target(generation, "local-settings", &apply("1")).unwrap();
+    assert!(!plan.fields.iter().any(|field| field.path == ["env", "CLAUDE_CODE_EFFORT_LEVEL"]));
+    let applied = f.app.update_provider_target(generation, "local-settings", &apply("1")).unwrap();
+    assert!(read_json(&local)["env"].get("CLAUDE_CODE_EFFORT_LEVEL").is_none());
+    assert_eq!(get(&user), original);
+    let detached = f.app.update_provider_target(applied.generation, "local-settings", &TargetAction::Disconnect).unwrap();
+    let local_before = get(&local);
+    let plan = f.app.preview_provider_target(detached.generation, "user-settings", &apply("1")).unwrap();
+    assert!(plan.fields.iter().any(|field| field.path == ["env", "CLAUDE_CODE_EFFORT_LEVEL"] && !field.remove));
+    let applied = f.app.update_provider_target(detached.generation, "user-settings", &apply("1")).unwrap();
+    assert_eq!(read_json(&user)["env"]["CLAUDE_CODE_EFFORT_LEVEL"], "max");
+    let native = get(&user);
+    let edited = f.app.change_provider(applied.generation, change(Some("1"), false)).unwrap();
+    let generation = edited.generation;
+    assert_eq!(provider_target(&serde_json::to_value(edited).unwrap(), "user-settings")["status"], "profileChanged");
+    assert_eq!(get(&user), native);
+    let plan = f.app.preview_provider_target(generation, "user-settings", &apply("1")).unwrap();
+    assert!(plan.fields.iter().any(|field| field.path == ["env", "CLAUDE_CODE_EFFORT_LEVEL"] && field.remove));
+    let applied = f.app.update_provider_target(generation, "user-settings", &apply("1")).unwrap();
+    assert!(read_json(&user)["env"].get("CLAUDE_CODE_EFFORT_LEVEL").is_none());
+    let edited = f.app.change_provider(applied.generation, change(Some("1"), true)).unwrap();
+    let applied = f.app.update_provider_target(edited.generation, "user-settings", &apply("1")).unwrap();
+    assert_eq!(read_json(&user)["env"]["CLAUDE_CODE_EFFORT_LEVEL"], "max");
+    let saved = f.app.change_provider(applied.generation, provider(
+        "Fixture Without Max", "https://second.example.invalid", Auth::ApiKey, "fixture-second-key", None,
+    )).unwrap();
+    let switched = f.app.update_provider_target(saved.generation, "user-settings", &apply("2")).unwrap();
+    assert!(read_json(&user)["env"].get("CLAUDE_CODE_EFFORT_LEVEL").is_none());
+    f.app.update_provider_target(switched.generation, "user-settings", &TargetAction::Disconnect).unwrap();
+    assert_eq!(read_json(&user)["env"], json!({"KEEP":"value"}));
+    assert!(get(&user).contains("9007199254740993"));
+    assert_eq!(get(&local), local_before);
+    assert!(!f.state.exists());
+}
+
+#[test]
+fn provider_max_override_preserves_unowned_values_and_rejects_conflicts() {
+    let mut f = Fixture::new(false);
+    let user = f.config.join("settings.json");
+    let local = f.project.join(".claude/settings.local.json");
+    let library = f.config.join("claude-ctl/providers.json");
+    let (generation, _) = f.read();
+    let mut change = provider("Fixture Max", "https://first.example.invalid", Auth::Bearer, "fixture-first-token", None);
+    if let ProfileChange::Save { draft, .. } = &mut change { draft.force_max_effort = true; }
+    f.app.change_provider(generation, change).unwrap();
+    let original = r#"{"future": 9007199254740993,"env":{"CLAUDE_CODE_EFFORT_LEVEL":"max"}}"#;
+    put(&user, original);
+    let (generation, _) = f.read();
+    let plan = f.app.preview_provider_target(generation, "user-settings", &apply("1")).unwrap();
+    assert!(!plan.fields.iter().any(|field| field.path == ["env", "CLAUDE_CODE_EFFORT_LEVEL"]));
+    assert_eq!(get(&user), original);
+    let applied = f.app.update_provider_target(generation, "user-settings", &apply("1")).unwrap();
+    let plan = f.app.preview_provider_target(applied.generation, "user-settings", &TargetAction::Disconnect).unwrap();
+    assert!(!plan.fields.iter().any(|field| field.path == ["env", "CLAUDE_CODE_EFFORT_LEVEL"]));
+    f.app.update_provider_target(applied.generation, "user-settings", &TargetAction::Disconnect).unwrap();
+    assert_eq!(read_json(&user)["env"]["CLAUDE_CODE_EFFORT_LEVEL"], "max");
+    assert!(get(&user).contains("9007199254740993"));
+
+    let original = r#"{"env":{"CLAUDE_CODE_EFFORT_LEVEL":"high"}}"#;
+    put(&user, original);
+    let (generation, _) = f.read();
+    let stored = get(&library);
+    assert_eq!(f.app.preview_provider_target(generation, "user-settings", &apply("1")).err().unwrap().code, "providerExisting");
+    assert_eq!(f.app.update_provider_target(generation, "user-settings", &apply("1")).err().unwrap().code, "providerExisting");
+    assert_eq!(get(&user), original);
+    assert_eq!(get(&library), stored);
+
+    put(&user, "{}");
+    put(&local, original);
+    let (generation, _) = f.read();
+    let error = f.app.preview_provider_target(generation, "user-settings", &apply("1")).err().unwrap();
+    assert_eq!(error.code, "providerRouting");
+    assert!(error.message.contains("CLAUDE_CODE_EFFORT_LEVEL"));
+    assert!(error.message.contains(local.to_str().unwrap()));
+    assert!(!error.message.contains("fixture-first-token"));
+    assert_eq!(f.app.update_provider_target(generation, "user-settings", &apply("1")).err().unwrap().code, "providerRouting");
+    assert_eq!(get(&user), "{}");
+    assert_eq!(get(&local), original);
+    assert_eq!(get(&library), stored);
+}
+
+#[test]
+fn provider_models_use_native_user_settings_and_keep_capacity_as_notes() {
+    let mut f = Fixture::new(false);
+    let user = f.config.join("settings.json");
+    let local = f.project.join(".claude/settings.local.json");
+    let library = f.config.join("claude-ctl/providers.json");
+    let user_original = r#"{"model":"fixture/fast","modelSettings":{"claude-sonnet-5-5":{"effortLevel":"high","future": 9007199254740993}}}"#;
+    put(&user, user_original);
+    let (generation, _) = f.read();
+    let make_draft = || ProfileDraft {
+        name: "Fixture Models".into(),
+        base_url: Some("https://models.example.invalid".into()),
+        auth: Auth::Bearer,
+        credential: Some("fixture-model-key".into()),
+        model: Some("fixture/fast".into()),
+        models: vec![ProfileModel {
+            label: Some("Fixture Fast".into()),
+            behaves_as: Some("claude-sonnet-5-5".into()),
+            effort_level: Some("high".into()),
+            auto_compact_window: Some(json!(200000)),
+            max_input_tokens: Some(500000),
+            max_output_tokens: Some(16384),
+            ..model_entry("fixture/fast")
+        }, model_entry("claude-haiku-5-5")],
+        force_max_effort: true,
+    };
+    let mut invalid = make_draft();
+    invalid.models[0].behaves_as = None;
+    assert_eq!(f.app.change_provider(generation, ProfileChange::Save { id: None, draft: invalid }).err().unwrap().code, "providerInvalid");
+    let mut invalid = make_draft();
+    invalid.models[1].behaves_as = Some("claude-sonnet-5-5".into());
+    invalid.models[1].effort_level = Some("low".into());
+    assert_eq!(f.app.change_provider(generation, ProfileChange::Save { id: None, draft: invalid }).err().unwrap().code, "providerInvalid");
+    let mut invalid = make_draft();
+    invalid.models[0].effort_level = Some("max".into());
+    assert_eq!(f.app.change_provider(generation, ProfileChange::Save { id: None, draft: invalid }).err().unwrap().code, "providerInvalid");
+    assert!(!library.exists());
+    let saved = f.app.change_provider(generation, ProfileChange::Save { id: None, draft: make_draft() }).unwrap();
+    let generation = saved.generation;
+    let catalog = serde_json::to_value(saved).unwrap();
+    assert_eq!(catalog["providers"]["profiles"][0]["models"][0]["maxInputTokens"], 500000);
+    let original_profile_store = get(&library);
+    let with_extension = original_profile_store.replace("\"maxInputTokens\":500000", "\"maxInputTokens\":500000,\"future\": 9007199254740993");
+    assert_ne!(with_extension, original_profile_store);
+    fs::write(&library, &with_extension).unwrap();
+    assert_eq!(f.app.preview_provider_target(generation, "local-settings", &apply("1")).err().unwrap().code, "conflict");
+    let (generation, _) = f.read();
+    let saved = f.app.change_provider(generation, ProfileChange::Save { id: Some("1".into()), draft: make_draft() }).unwrap();
+    assert_eq!(read_json(&library)["providers"]["1"]["models"][0]["future"].to_string(), "9007199254740993");
+
+    let applied = f.app.update_provider_target(saved.generation, "local-settings", &apply("1")).unwrap();
+    assert_eq!(read_json(&local)["model"], "fixture/fast");
+    assert!(read_json(&local)["env"].get("CLAUDE_CODE_EFFORT_LEVEL").is_none());
+    assert!(read_json(&local).get("modelPicker").is_none());
+    assert!(read_json(&local).get("modelSettings").is_none());
+    assert_eq!(get(&user), user_original);
+    let detached = f.app.update_provider_target(applied.generation, "local-settings", &TargetAction::Disconnect).unwrap();
+    let before_local = get(&local);
+    let applied = f.app.update_provider_target(detached.generation, "user-settings", &apply("1")).unwrap();
+    assert_eq!(get(&local), before_local);
+    let actual = read_json(&user);
+    assert_eq!(actual["model"], "fixture/fast");
+    assert_eq!(actual["modelPicker"], json!({"options":[
+        {"model":"fixture/fast","label":"Fixture Fast","behavesAs":"claude-sonnet-5-5"},
+        {"model":"claude-haiku-5-5"},
+    ]}));
+    assert_eq!(actual["modelSettings"]["claude-sonnet-5-5"]["effortLevel"], "high");
+    assert_eq!(actual["modelSettings"]["claude-sonnet-5-5"]["autoCompactWindow"], 200000);
+    assert_eq!(actual["env"]["CLAUDE_CODE_EFFORT_LEVEL"], "max");
+    assert!(!get(&user).contains("500000"));
+    assert!(!get(&user).contains("16384"));
+    let removal = f.app.preview_provider_target(applied.generation, "user-settings", &TargetAction::Disconnect).unwrap();
+    assert_eq!(removal.fields.iter().filter(|field| field.remove).count(), 5);
+    f.app.update_provider_target(applied.generation, "user-settings", &TargetAction::Disconnect).unwrap();
+    let actual = read_json(&user);
+    assert_eq!(actual["model"], "fixture/fast");
+    assert!(actual.get("modelPicker").is_none());
+    assert_eq!(actual["modelSettings"]["claude-sonnet-5-5"]["effortLevel"], "high");
+    assert!(actual["modelSettings"]["claude-sonnet-5-5"].get("autoCompactWindow").is_none());
+    assert!(actual["env"].get("CLAUDE_CODE_EFFORT_LEVEL").is_none());
+    assert!(get(&user).contains("\"future\": 9007199254740993"));
+}
+
+#[test]
+fn provider_does_not_adopt_existing_routes_or_overwrite_settings() {
+    let mut f = Fixture::new(false);
+    let (generation, _) = f.read();
+    f.app.change_provider(generation, provider(
+        "Fixture Gateway", "https://first.example.invalid", Auth::Bearer, "fixture-first-token", Some("fixture-alias"),
+    )).unwrap();
+    let user = f.config.join("settings.json");
+    let library = f.config.join("claude-ctl/providers.json");
+    let profiles = get(&library);
+    for original in [
+        r#"{"env":{"ANTHROPIC_BASE_URL":"https://first.example.invalid","ANTHROPIC_AUTH_TOKEN":"fixture-first-token"},"model":"fixture-alias"}"#,
+        r#"{"model":"opus"}"#,
+        r#"{"modelPicker":{"options":[],"future":true}}"#,
+    ] {
+        put(&user, original);
+        let (generation, data) = f.read();
+        let target = provider_target(&data, "user-settings");
+        assert_eq!(target["status"], "idle");
+        assert_eq!(f.app.preview_provider_target(generation, "user-settings", &apply("1")).err().unwrap().code, "providerExisting");
+        assert_eq!(f.app.update_provider_target(generation, "user-settings", &apply("1")).err().unwrap().code, "providerExisting");
+        assert_eq!(get(&user), original);
+        assert_eq!(get(&library), profiles);
+    }
+    let shared = f.project.join(".claude/settings.json");
+    put(&user, r#"{"model":"fixture-alias","model":"fixture-alias"}"#);
+    let (generation, _) = f.read();
+    assert_eq!(f.app.preview_provider_target(generation, "user-settings", &apply("1")).err().unwrap().code, "blocked");
+    put(&user, "{}");
+    put(&shared, r#"{"env":{"ANTHROPIC_API_KEY":"","ANTHROPIC_API_KEY":""}}"#);
+    let (generation, _) = f.read();
+    assert_eq!(f.app.preview_provider_target(generation, "user-settings", &apply("1")).err().unwrap().code, "blocked");
+    assert_eq!(get(&user), "{}");
+    assert_eq!(get(&library), profiles);
+}
+
+#[test]
+fn provider_explicit_takeover_replaces_existing_fields_without_backup() {
+    let mut f = Fixture::new(false);
+    let user = f.config.join("settings.json");
+    let original = r#"{"future": 9007199254740993,"model":"old-alias","env":{"ANTHROPIC_BASE_URL":"https://old.example.invalid","ANTHROPIC_AUTH_TOKEN":"fixture-old-token","KEEP":"value"}}"#;
+    put(&user, original);
+    let (generation, _) = f.read();
+    let saved = f.app.change_provider(generation, provider(
+        "Fixture Takeover", "https://new.example.invalid", Auth::Bearer, "fixture-first-token", None,
+    )).unwrap();
+    let generation = saved.generation;
+    assert_eq!(f.app.preview_provider_target(generation, "user-settings", &apply("1")).err().unwrap().code, "providerExisting");
+    assert_eq!(get(&user), original);
+    let plan = serde_json::to_value(f.app.preview_provider_target(generation, "user-settings", &apply_replace("1")).unwrap()).unwrap();
+    let fields = plan["fields"].as_array().unwrap();
+    assert!(fields.iter().any(|field| field["path"] == json!(["env", "ANTHROPIC_BASE_URL"])
+        && field["replace"] == true && field["remove"] == false));
+    assert!(fields.iter().any(|field| field["path"] == json!(["env", "ANTHROPIC_AUTH_TOKEN"])
+        && field["replace"] == true && field["remove"] == false));
+    assert_eq!(get(&user), original);
+    let applied = f.app.update_provider_target(generation, "user-settings", &apply_replace("1")).unwrap();
+    let actual = read_json(&user);
+    assert_eq!(actual["env"]["ANTHROPIC_BASE_URL"], "https://new.example.invalid");
+    assert_eq!(actual["env"]["ANTHROPIC_AUTH_TOKEN"], "fixture-first-token");
+    assert_eq!(actual["env"]["KEEP"], "value");
+    assert_eq!(actual["model"], "old-alias");
+    assert!(get(&user).contains("9007199254740993"));
+    assert_eq!(serde_json::to_value(&applied).unwrap()["providers"]["profiles"][0]["matchingFiles"], json!(["user-settings"]));
+    // The replaced values are not restored; only fields adopted by this record are removed.
+    f.app.update_provider_target(applied.generation, "user-settings", &TargetAction::Disconnect).unwrap();
+    let actual = read_json(&user);
+    assert_eq!(actual["env"], json!({"KEEP": "value"}));
+    assert_eq!(actual["model"], "old-alias");
+    assert!(get(&user).contains("9007199254740993"));
+}
+
+#[test]
+fn provider_takeover_adopts_equal_routes_and_removes_the_other_credential() {
+    let mut f = Fixture::new(false);
+    let user = f.config.join("settings.json");
+    let (generation, _) = f.read();
+    f.app.change_provider(generation, provider(
+        "Fixture Bearer", "https://first.example.invalid", Auth::Bearer, "fixture-first-token", None,
+    )).unwrap();
+    let equal = r#"{"future": true,"env":{"ANTHROPIC_BASE_URL":"https://first.example.invalid","ANTHROPIC_AUTH_TOKEN":"fixture-first-token","ANTHROPIC_API_KEY":"fixture-other-key","KEEP":"value"}}"#;
+    put(&user, equal);
+    let (generation, _) = f.read();
+    assert_eq!(f.app.preview_provider_target(generation, "user-settings", &apply("1")).err().unwrap().code, "providerExisting");
+    assert_eq!(get(&user), equal);
+    let plan = serde_json::to_value(f.app.preview_provider_target(generation, "user-settings", &apply_replace("1")).unwrap()).unwrap();
+    let fields = plan["fields"].as_array().unwrap();
+    assert!(fields.iter().any(|field| field["path"] == json!(["env", "ANTHROPIC_BASE_URL"])
+        && field["replace"] == true && field["remove"] == false));
+    assert!(fields.iter().any(|field| field["path"] == json!(["env", "ANTHROPIC_AUTH_TOKEN"])
+        && field["replace"] == true && field["remove"] == false));
+    assert!(fields.iter().any(|field| field["path"] == json!(["env", "ANTHROPIC_API_KEY"])
+        && field["replace"] == true && field["remove"] == true));
+    let applied = f.app.update_provider_target(generation, "user-settings", &apply_replace("1")).unwrap();
+    let actual = read_json(&user);
+    assert_eq!(actual["env"], json!({
+        "ANTHROPIC_BASE_URL": "https://first.example.invalid",
+        "ANTHROPIC_AUTH_TOKEN": "fixture-first-token",
+        "KEEP": "value"
+    }));
+    assert!(!get(&user).contains("fixture-other-key"));
+    f.app.update_provider_target(applied.generation, "user-settings", &TargetAction::Disconnect).unwrap();
+    let actual = read_json(&user);
+    assert_eq!(actual["env"], json!({"KEEP": "value"}));
+    assert!(!get(&user).contains("fixture-other-key"));
+    assert!(get(&user).contains("\"future\": true"));
+}
+
+#[test]
+fn provider_takeover_requires_resolving_higher_scope_routes() {
+    let mut f = Fixture::new(false);
+    let user = f.config.join("settings.json");
+    let local = f.project.join(".claude/settings.local.json");
+    let original = r#"{"env":{"ANTHROPIC_BASE_URL":"https://old.example.invalid","ANTHROPIC_AUTH_TOKEN":"fixture-old-token"}}"#;
+    put(&user, original);
+    let (generation, _) = f.read();
+    f.app.change_provider(generation, provider(
+        "Fixture Takeover", "https://new.example.invalid", Auth::Bearer, "fixture-first-token", None,
+    )).unwrap();
+    let library = f.config.join("claude-ctl/providers.json");
+    let stored = get(&library);
+    let local_original = r#"{"env":{"ANTHROPIC_API_KEY":"fixture-other-key"}}"#;
+    put(&local, local_original);
+    let (generation, _) = f.read();
+    assert_eq!(f.app.preview_provider_target(generation, "user-settings", &apply_replace("1")).err().unwrap().code, "providerRouting");
+    assert_eq!(f.app.update_provider_target(generation, "user-settings", &apply_replace("1")).err().unwrap().code, "providerRouting");
+    assert_eq!(get(&user), original);
+    assert_eq!(get(&local), local_original);
+    assert_eq!(get(&library), stored);
+}
+
+#[test]
+fn provider_takeover_never_overwrites_invalid_json() {
+    let mut f = Fixture::new(false);
+    let user = f.config.join("settings.json");
+    let invalid = "{\n \"env\": ";
+    put(&user, invalid);
+    let (generation, _) = f.read();
+    f.app.change_provider(generation, provider(
+        "Fixture Takeover", "https://new.example.invalid", Auth::Bearer, "fixture-first-token", None,
+    )).unwrap();
+    let library = f.config.join("claude-ctl/providers.json");
+    let stored = get(&library);
+    let (generation, _) = f.read();
+    assert_eq!(f.app.preview_provider_target(generation, "user-settings", &apply_replace("1")).err().unwrap().code, "invalidJson");
+    assert_eq!(f.app.update_provider_target(generation, "user-settings", &apply_replace("1")).err().unwrap().code, "invalidJson");
+    assert_eq!(get(&user), invalid);
+    assert_eq!(get(&library), stored);
+}
+
+#[test]
+fn provider_takeover_with_an_existing_record_edits_only_owned_and_taken_fields() {
+    let mut f = Fixture::new(false);
+    let user = f.config.join("settings.json");
+    let (generation, _) = f.read();
+    let first = f.app.change_provider(generation, provider(
+        "Fixture First", "https://first.example.invalid", Auth::Bearer, "fixture-first-token", None,
+    )).unwrap();
+    f.app.update_provider_target(first.generation, "user-settings", &apply("1")).unwrap();
+    // An unowned model is allowed alongside the record. Adding the other
+    // credential would make the record drift by design, so takeover cannot
+    // start from that state.
+    put(&user, r#"{"env":{"ANTHROPIC_BASE_URL":"https://first.example.invalid","ANTHROPIC_AUTH_TOKEN":"fixture-first-token","KEEP":"value"},"model":"old-alias"}"#);
+    let (generation, _) = f.read();
+    let second = f.app.change_provider(generation, provider(
+        "Fixture Second", "https://second.example.invalid", Auth::Bearer, "fixture-second-token", Some("new-alias"),
+    )).unwrap();
+    let plan = serde_json::to_value(f.app.preview_provider_target(second.generation, "user-settings", &apply_replace("2")).unwrap()).unwrap();
+    let fields = plan["fields"].as_array().unwrap();
+    assert!(fields.iter().any(|field| field["path"] == json!(["model"])
+        && field["replace"] == true && field["remove"] == false));
+    assert!(fields.iter().any(|field| field["path"] == json!(["env", "ANTHROPIC_BASE_URL"])
+        && field["replace"] == false && field["remove"] == false));
+    assert!(fields.iter().any(|field| field["path"] == json!(["env", "ANTHROPIC_AUTH_TOKEN"])
+        && field["replace"] == false && field["remove"] == false));
+    let applied = f.app.update_provider_target(second.generation, "user-settings", &apply_replace("2")).unwrap();
+    assert_eq!(read_json(&user)["env"], json!({
+        "ANTHROPIC_BASE_URL": "https://second.example.invalid",
+        "ANTHROPIC_AUTH_TOKEN": "fixture-second-token",
+        "KEEP": "value"
+    }));
+    assert_eq!(read_json(&user)["model"], "new-alias");
+    f.app.update_provider_target(applied.generation, "user-settings", &TargetAction::Disconnect).unwrap();
+    let actual = read_json(&user);
+    assert_eq!(actual["env"], json!({"KEEP": "value"}));
+    assert!(actual.get("model").is_none());
+}
+
+#[test]
+fn user_destination_cannot_also_be_the_current_project_shared_file() {
+    let mut f = Fixture::new(false);
+    let (generation, _) = f.read();
+    f.app.change_provider(generation, provider(
+        "Fixture Gateway", "https://first.example.invalid", Auth::Bearer, "fixture-first-token", None,
+    )).unwrap();
+    let snapshot = f.app.select(f.home.clone()).unwrap();
+    let error = f.app.update_provider_target(snapshot.generation, "user-settings", &apply("1")).err().unwrap();
+    assert_eq!(error.code, "blocked");
+    assert!(!f.config.join("settings.json").exists());
+}
+
+#[test]
+fn provider_records_follow_the_path_across_projects_and_restart() {
+    let mut f = Fixture::new(false);
+    let other = f._dir.path().join("second-project");
+    fs::create_dir(&other).unwrap();
+    let local = f.project.join(".claude/settings.local.json");
+    let other_local = other.join(".claude/settings.local.json");
+    let library = f.config.join("claude-ctl/providers.json");
+    let (generation, _) = f.read();
+    let saved = f.app.change_provider(generation, provider(
+        "Fixture Gateway", "https://first.example.invalid", Auth::Bearer, "fixture-first-token", Some("fixture-alias"),
+    )).unwrap();
+    let applied = f.app.update_provider_target(saved.generation, "local-settings", &apply("1")).unwrap();
+    let first = get(&local);
+    let app_store = get(&library);
+    let selected = f.app.select(other.clone()).unwrap();
+    assert_eq!(get(&local), first);
+    assert_eq!(get(&library), app_store);
+    assert!(!other_local.exists());
+    let generation = selected.generation;
+    assert_eq!(provider_target(&serde_json::to_value(selected).unwrap(), "local-settings")["status"], "idle");
+    assert_eq!(f.app.update_provider_target(applied.generation, "local-settings", &TargetAction::Disconnect).err().unwrap().code, "conflict");
+    f.app.update_provider_target(generation, "local-settings", &apply("1")).unwrap();
+    let other_written = get(&other_local);
+    assert_eq!(read_json(&other_local)["env"]["ANTHROPIC_AUTH_TOKEN"], "fixture-first-token");
+    let mut reopened = Store::isolated(f.home.clone(), None, f.policy.clone(), f.project.clone()).unwrap();
+    let loaded = reopened.inspect().unwrap();
+    let edit = ProfileChange::Save { id: Some("1".into()), draft: ProfileDraft {
+        name: "Edited Gateway".into(), base_url: None, auth: Auth::Bearer, credential: Some("fixture-replacement".into()),
+        model: None, models: vec![], force_max_effort: false,
+    }};
+    let edited = reopened.change_provider(loaded.generation, edit).unwrap();
+    let generation = edited.generation;
+    assert_eq!(provider_target(&serde_json::to_value(edited).unwrap(), "local-settings")["status"], "profileChanged");
+    assert_eq!(get(&local), first);
+    // Unrelated external edits require a reload, not adoption of the changed file.
+    put(&local, &first.replace("\"model\":", "\"future\": 9007199254740993, \"model\":"));
+    assert_eq!(reopened.update_provider_target(generation, "local-settings", &TargetAction::Disconnect).err().unwrap().code, "conflict");
+    let reloaded = reopened.inspect().unwrap();
+    reopened.update_provider_target(reloaded.generation, "local-settings", &TargetAction::Disconnect).unwrap();
+    assert_eq!(read_json(&local)["env"], json!({}));
+    assert!(get(&local).contains("\"future\": 9007199254740993"));
+    assert_eq!(get(&other_local), other_written);
+    let other_snapshot = reopened.select(other).unwrap();
+    let generation = other_snapshot.generation;
+    let drifted = other_written.replace("fixture-first-token", "external-token");
+    put(&other_local, &drifted);
+    assert_eq!(reopened.preview_provider_target(generation, "local-settings", &TargetAction::Disconnect).err().unwrap().code, "conflict");
+    let current = reopened.inspect().unwrap();
+    let generation = current.generation;
+    assert_eq!(provider_target(&serde_json::to_value(current).unwrap(), "local-settings")["status"], "drift");
+    assert_eq!(reopened.update_provider_target(generation, "local-settings", &TargetAction::Disconnect).err().unwrap().code, "providerDrift");
+    assert_eq!(reopened.update_provider_target(generation, "local-settings", &apply("1")).err().unwrap().code, "providerDrift");
+    assert_eq!(reopened.change_provider(generation, ProfileChange::Delete { id: "1".into() }).err().unwrap().code, "providerInUse");
+    let plan = reopened.preview_provider_target(generation, "local-settings", &TargetAction::Forget).unwrap();
+    assert!(plan.settings_path.is_none());
+    assert!(plan.fields.is_empty());
+    let cleared = reopened.update_provider_target(generation, "local-settings", &TargetAction::Forget).unwrap();
+    assert_eq!(get(&other_local), drifted);
+    assert_eq!(reopened.update_provider_target(cleared.generation, "local-settings", &apply("1")).err().unwrap().code, "providerExisting");
+}
+
+#[test]
+fn interrupted_provider_records_reconcile_without_replaying_settings() {
+    use sha2::{Digest, Sha256};
+    let mut f = Fixture::new(false);
+    let library = f.config.join("claude-ctl/providers.json");
+    let user = f.config.join("settings.json");
+    let (generation, _) = f.read();
+    let saved = f.app.change_provider(generation, provider(
+        "Fixture Gateway", "https://first.example.invalid", Auth::Bearer, "fixture-first-token", None,
+    )).unwrap();
+    f.app.update_provider_target(saved.generation, "user-settings", &apply("1")).unwrap();
+    let native = get(&user);
+    let active = read_json(&library);
+    let key = user.to_str().unwrap();
+    let mut hash = [0u8; 32];
+    hash.copy_from_slice(&Sha256::digest(native.as_bytes()));
+    let mut intent = active.clone();
+    intent["applications"][key] = json!({
+        "state":"pending", "before": null, "after": active["applications"][key]["binding"],
+        "before_hash": null, "after_hash": hash,
+    });
+    let pending = intent.to_string();
+    // First simulate interruption after native replacement but before finalizing.
+    fs::write(&library, &pending).unwrap();
+    let (generation, snapshot) = f.read();
+    let target = provider_target(&snapshot, "user-settings");
+    assert_eq!(target["pending"], true);
+    assert_eq!(target["status"], "applied");
+    assert_eq!(get(&library), pending);
+    let plan = f.app.preview_provider_target(generation, "user-settings", &TargetAction::Finalize).unwrap();
+    assert!(plan.settings_path.is_none());
+    f.app.update_provider_target(generation, "user-settings", &TargetAction::Finalize).unwrap();
+    assert_eq!(get(&user), native);
+    assert_eq!(read_json(&library), active);
+
+    // A different file matches neither side. Clearing the record cannot touch it.
+    fs::write(&library, &pending).unwrap();
+    let external = format!("{native}\n");
+    put(&user, &external);
+    let (generation, snapshot) = f.read();
+    assert_eq!(provider_target(&snapshot, "user-settings")["status"], "drift");
+    assert_eq!(f.app.update_provider_target(generation, "user-settings", &TargetAction::Finalize).err().unwrap().code, "providerDrift");
+    f.app.update_provider_target(generation, "user-settings", &TargetAction::Forget).unwrap();
+    assert_eq!(get(&user), external);
+
+    // Finally simulate interruption before creating the target. It stays missing.
+    fs::write(&library, &pending).unwrap();
+    fs::remove_file(&user).unwrap();
+    let (generation, snapshot) = f.read();
+    assert_eq!(provider_target(&snapshot, "user-settings")["status"], "idle");
+    assert_eq!(provider_target(&snapshot, "user-settings")["pending"], true);
+    assert_eq!(get(&library), pending);
+    let resolved = f.app.update_provider_target(generation, "user-settings", &TargetAction::Finalize).unwrap();
+    assert!(!user.exists());
+    assert_eq!(provider_target(&serde_json::to_value(resolved).unwrap(), "user-settings")["pending"], false);
+    assert!(read_json(&library)["applications"].get(key).is_none());
 }
 
 #[cfg(unix)]
@@ -871,12 +1594,13 @@ fn provider_files_with_credentials_are_private_by_default() {
     let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&dir) & 0o077, 0);
     assert_eq!(mode(&path), 0o600);
+    assert_eq!(mode(&dir.join("providers.lock")), 0o600);
     let user = f.config.join("settings.json");
     put(&user, "{}");
     fs::set_permissions(&user, fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(f.app.apply_provider(snapshot.generation, "user-settings", "1").is_err());
+    assert!(f.app.update_provider_target(snapshot.generation, "user-settings", &apply("1")).is_err());
     let (generation, _) = f.read();
-    f.app.apply_provider(generation, "user-settings", "1").unwrap();
+    f.app.update_provider_target(generation, "user-settings", &apply("1")).unwrap();
     assert_eq!(mode(&user), 0o600);
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
     let (_, data) = f.read();

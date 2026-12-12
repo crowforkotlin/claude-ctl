@@ -17,27 +17,54 @@ pub const SUPPORTED_CLI: &str = "2.1.345";
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 pub use view::Snapshot;
 
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ConflictReason {
+    FileContents,
+    FileMetadata,
+    FileRead,
+    ManagedInventory,
+    Project,
+    Snapshot,
+    Profile,
+}
+
 #[derive(Clone, Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct Error {
     pub code: &'static str,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    conflict_reason: Option<ConflictReason>,
 }
 
 impl Error {
     pub fn new(code: &'static str, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-        }
+        Self { code, message: message.into(), path: None, conflict_reason: None }
+    }
+    pub(crate) fn at(mut self, path: &Path) -> Self {
+        // Match the paths presented by Source even for non-UTF-8 filenames.
+        self.path = Some(path.to_string_lossy().into_owned());
+        self
+    }
+    pub(crate) fn conflict_because(reason: ConflictReason) -> Self {
+        let message = match reason {
+            ConflictReason::FileContents => "The file was created, removed, or edited after loading.",
+            ConflictReason::FileMetadata => "The file was replaced or its timestamp or permissions changed after loading.",
+            ConflictReason::FileRead => "Could not compare the current file to the loaded copy.",
+            ConflictReason::ManagedInventory => "The list of managed settings files changed after loading.",
+            ConflictReason::Project => "The project or its settings paths changed after loading.",
+            ConflictReason::Snapshot => "This view is no longer the loaded configuration.",
+            ConflictReason::Profile => "The provider profile no longer exists in the loaded catalogue.",
+        };
+        let mut error = Self::new("conflict", message);
+        error.conflict_reason = Some(reason);
+        error
     }
     pub(crate) fn io(action: &str, error: &io::Error) -> Self {
         Self::new("unreadable", format!("{action}: {error}."))
-    }
-    pub(crate) fn conflict() -> Self {
-        Self::new(
-            "conflict",
-            "The file or destination changed after loading. Reload before editing again.",
-        )
     }
 }
 
@@ -160,9 +187,25 @@ impl Store {
         Ok(self.load(project))
     }
 
-    pub fn apply_provider(&mut self, generation: u64, source_id: &str, id: &str) -> Result<Snapshot> {
+    pub fn preview_provider_target(&self, generation: u64, source_id: &str, action: &providers::TargetAction) -> Result<providers::TargetPreview> {
         let view = self.view(generation)?;
         let project = self.unchanged_project(view)?;
+        self.check_provider_policy(view, &project, action)?;
+        view.providers.target_preview(view, view.document(source_id)?, action)
+    }
+
+    pub fn update_provider_target(&mut self, generation: u64, source_id: &str, action: &providers::TargetAction) -> Result<Snapshot> {
+        let view = self.view(generation)?;
+        let project = self.unchanged_project(view)?;
+        self.check_provider_policy(view, &project, action)?;
+        view.providers.update_target(view, view.document(source_id)?, action)?;
+        Ok(self.load(project))
+    }
+
+    fn check_provider_policy(&self, view: &View, project: &paths::Project, action: &providers::TargetAction) -> Result<()> {
+        if !matches!(action, providers::TargetAction::Apply { .. }) {
+            return Ok(());
+        }
         if project.git_unknown {
             return Err(Error::new("providerRouting", "Cannot confirm the project settings paths. Provider not applied."));
         }
@@ -171,10 +214,9 @@ impl Store {
             return Err(Error::new("providerRouting", "Cannot read the managed settings directory. Provider not applied."));
         }
         if view.settings().filter(|doc| doc.scope == Scope::Managed).map(|doc| &doc.path).ne(managed.iter()) {
-            return Err(Error::conflict());
+            return Err(Error::conflict_because(ConflictReason::ManagedInventory).at(&self.roots.policy));
         }
-        view.providers.apply(view, view.document(source_id)?, id)?;
-        Ok(self.load(project))
+        Ok(())
     }
 
     pub fn provider_address(&self, generation: u64, input: providers::AddressInput) -> Result<providers::Address> {
@@ -186,8 +228,8 @@ impl Store {
     }
 
     fn unchanged_project(&self, view: &View) -> Result<paths::Project> {
-        let project =
-            paths::Project::resolve(&self.project, &self.roots).map_err(|_| Error::conflict())?;
+        let error = || Error::conflict_because(ConflictReason::Project).at(&view.project.launch);
+        let project = paths::Project::resolve(&self.project, &self.roots).map_err(|_| error())?;
         if view.project.launch != project.launch
             || view.project.local_base != project.local_base
             || view.project.state_key != project.state_key
@@ -195,7 +237,7 @@ impl Store {
             || view.project.main_checkout != project.main_checkout
             || view.project.git_unknown != project.git_unknown
         {
-            return Err(Error::conflict());
+            return Err(error());
         }
         Ok(project)
     }
@@ -204,6 +246,6 @@ impl Store {
         self.loaded
             .as_ref()
             .filter(|_| self.revision == generation)
-            .ok_or_else(Error::conflict)
+            .ok_or_else(|| Error::conflict_because(ConflictReason::Snapshot))
     }
 }

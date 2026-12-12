@@ -102,13 +102,13 @@ export function App() {
 
   async function performProvider(generation: number, action: ProviderAction) {
     if (lock.current || generation !== snapshot?.generation) {
-      throw { code: "conflict", message: "The configuration changed. Reload before continuing." };
+      throw { code: "conflict", conflictReason: "snapshot", message: "This view is no longer the loaded configuration." };
     }
     lock.current = true;
     setBusy(true);
     try {
-      const next = action.kind === "apply"
-        ? await api.applyProvider(generation, action.sourceId, action.id)
+      const next = action.kind === "target"
+        ? await api.updateProviderTarget(generation, action.sourceId, action.action)
         : await api.changeProvider(generation, action.change);
       setSnapshot(next);
       setError(undefined);
@@ -123,16 +123,17 @@ export function App() {
 
   return (
     <AppShell page={page} onNavigate={navigate} project={snapshot?.project ?? ""} onChooseProject={choose} onRefresh={refresh} disabled={busy || !!pending}>
-      <Content page={page} snapshot={snapshot} error={error} refreshToken={refreshToken} refresh={refresh} choose={choose}
+      <Content page={page} snapshot={snapshot} error={error} busy={busy} refreshToken={refreshToken} refresh={refresh} choose={choose}
         onNavigate={navigate} onConflict={setError} requestSave={requestSave} performProvider={performProvider} pending={pending} confirm={confirm} cancel={cancel} />
     </AppShell>
   );
 }
 
-function Content({ page, snapshot, error, refreshToken, refresh, choose, onNavigate, onConflict, requestSave, performProvider, pending, confirm, cancel }: {
+function Content({ page, snapshot, error, busy, refreshToken, refresh, choose, onNavigate, onConflict, requestSave, performProvider, pending, confirm, cancel }: {
   page: PageId;
   snapshot?: Snapshot;
   error?: unknown;
+  busy: boolean;
   refreshToken: number;
   refresh: () => void;
   choose: () => void;
@@ -167,12 +168,14 @@ function Content({ page, snapshot, error, refreshToken, refresh, choose, onNavig
     <>
       {snapshot && failure?.code === "conflict" && (
         <div className="mx-6 mt-2" role="alert">
-          <Banner tone="warn" action={<Button size="sm" onClick={refresh}>{zh ? "重新加载" : "Reload"}</Button>}>{failure.message}</Banner>
+          <Banner tone="warn" action={<Button size="sm" disabled={busy} onClick={refresh}>{zh ? "重新加载" : "Reload"}</Button>}>
+            {failure.message}{failure.path && <code className="mt-1 block font-mono [overflow-wrap:anywhere]">{failure.path}</code>}
+          </Banner>
         </div>
       )}
       <div className="page-enter flex min-h-0 flex-1 flex-col" key={`${page}:${refreshToken}`}>
         {props && snapshot ? page === "providers" ? (
-          <Providers snapshot={snapshot} zh={zh} refresh={refresh} perform={performProvider} onConflict={onConflict} />
+          <Providers snapshot={snapshot} zh={zh} busy={busy} refresh={refresh} perform={performProvider} onConflict={onConflict} />
         ) : View ? <View {...props} /> : (
           <Overview snapshot={snapshot} zh={zh} refresh={refresh} choose={choose} navigate={onNavigate} />
         ) : (

@@ -21,7 +21,7 @@ export interface Definition {
   zhLabel: string;
   description: string;
   zhDescription: string;
-  kind: "string" | "boolean" | "integer" | "enum" | "strings" | "object" | "hooks" | "rules";
+  kind: "string" | "boolean" | "integer" | "enum" | "strings" | "object" | "attribution" | "hooks" | "rules";
   choices: string[];
   minimum?: number;
   scopes: Scope[];
@@ -46,18 +46,37 @@ export interface McpRow {
   selected: boolean;
 }
 export type ProviderAuth = "bearer" | "apiKey";
+export interface ProviderModel {
+  id: string;
+  label?: string;
+  behavesAs?: string;
+  effortLevel?: string;
+  autoCompactWindow?: number | "auto";
+  maxInputTokens?: number;
+  maxOutputTokens?: number;
+}
 export interface ProviderProfile {
   id: string;
   name: string;
   auth: ProviderAuth;
   model: string | null;
+  models: ProviderModel[];
+  forceMaxEffort: boolean;
   matchingFiles: string[];
+  recorded: boolean;
+}
+export interface ProviderTarget {
+  sourceId: string;
+  profileId: string | null;
+  status: "idle" | "applied" | "profileChanged" | "drift";
+  pending: boolean;
 }
 export interface ProviderCatalogue {
   path: string;
   issue: { code: string; message: string } | null;
   writable: boolean;
   profiles: ProviderProfile[];
+  targets: ProviderTarget[];
 }
 export interface ProviderDraft {
   name: string;
@@ -65,11 +84,20 @@ export interface ProviderDraft {
   auth: ProviderAuth;
   credential: string | null;
   model: string | null;
+  models: ProviderModel[];
+  forceMaxEffort: boolean;
 }
 export type ProviderChange = { kind: "save"; id: string | null; draft: ProviderDraft } | { kind: "delete"; id: string };
-export type ProviderAction = { kind: "change"; change: ProviderChange } | { kind: "apply"; sourceId: string; id: string };
+export type ProviderTargetAction = { kind: "apply"; id: string; replaceExisting?: boolean } | { kind: "disconnect" } | { kind: "finalize" } | { kind: "forget" };
+export type ProviderAction = { kind: "change"; change: ProviderChange } | { kind: "target"; sourceId: string; action: ProviderTargetAction };
+export interface ProviderTargetPreview {
+  settingsPath: string | null;
+  recordPath: string;
+  fields: { path: string[]; remove: boolean; replace: boolean }[];
+}
 export interface ProviderAddress { baseUrl: string; endpoint: string }
-export interface ModelList { models: { id: string; displayName?: string | null }[]; partial: boolean }
+export interface DiscoveredModel { id: string; displayName?: string; maxInputTokens?: number; maxOutputTokens?: number }
+export interface ModelList { models: DiscoveredModel[]; partial: boolean }
 
 export interface Snapshot {
   generation: number;
@@ -120,17 +148,35 @@ export const api = {
   providerAddress: (generation: number, input: { id: string | null; baseUrl: string | null }) =>
     invoke<ProviderAddress>("provider_address", { generation, input }),
   changeProvider: (generation: number, change: ProviderChange) => invoke<Snapshot>("change_provider", { generation, change }),
-  applyProvider: (generation: number, sourceId: string, id: string) => invoke<Snapshot>("apply_provider", { generation, sourceId, id }),
+  previewProviderTarget: (generation: number, sourceId: string, action: ProviderTargetAction) =>
+    invoke<ProviderTargetPreview>("preview_provider_target", { generation, sourceId, action }),
+  updateProviderTarget: (generation: number, sourceId: string, action: ProviderTargetAction) =>
+    invoke<Snapshot>("update_provider_target", { generation, sourceId, action }),
   discoverModels: (generation: number, input: { id: string | null; baseUrl: string | null; auth: ProviderAuth; credential: string | null; confirmedEndpoint: string }) =>
     invoke<ModelList>("discover_models", { generation, input }),
 };
 
-export function describeError(err: unknown, zh: boolean): { code: string; message: string } {
-  const error = err as Partial<{ code: string; message: string }> | null;
-  if (error?.code === "conflict") return {
-    code: "conflict",
-    message: zh ? "载入后文件或编辑目标已改变。未保存任何内容；请重新加载后再编辑。" : "The file or destination changed after loading. Nothing was saved. Reload before editing again.",
-  };
-  const message = typeof error?.message === "string" ? error.message : typeof err === "string" ? err : "Could not read or write configuration.";
-  return { code: typeof error?.code === "string" ? error.code : "unknown", message };
+const conflictMessages: Record<string, string> = {
+  fileContents: "载入后，此文件被创建、删除或修改。",
+  fileMetadata: "载入后，此文件被替换，或其时间戳、权限发生变化。",
+  fileRead: "无法重读此文件并与载入时的副本比较。",
+  managedInventory: "载入后，组织托管设置的文件列表发生变化。",
+  project: "载入后，项目目录或对应的设置路径发生变化。",
+  snapshot: "此操作使用的不是当前载入的配置。",
+  profile: "此档案已不在载入的服务商列表中。",
+};
+
+export function describeError(err: unknown, zh: boolean): { code: string; message: string; path?: string } {
+  const error = err as Partial<{ code: string; message: string; path: string; conflictReason: string }> | null;
+  const code = typeof error?.code === "string" ? error.code : "unknown";
+  const path = typeof error?.path === "string" ? error.path : undefined;
+  const original = typeof error?.message === "string" ? error.message : typeof err === "string" ? err : undefined;
+  if (code === "conflict") {
+    const reason = error?.conflictReason;
+    const detail = zh
+      ? (reason && Object.prototype.hasOwnProperty.call(conflictMessages, reason) ? conflictMessages[reason] : "载入后文件或编辑目标已改变。")
+      : (reason && original ? original : "The file or destination changed after loading.");
+    return { code, message: detail + (zh ? "请重新加载后再继续。" : " Reload before continuing."), path };
+  }
+  return { code, message: original ?? (zh ? "无法读取或写入配置。" : "Could not read or write configuration."), path };
 }

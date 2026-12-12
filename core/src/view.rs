@@ -121,14 +121,22 @@ impl Document {
         }
     }
 
-    pub(crate) fn save_provider(&self, edits: &[(Vec<String>, Option<String>)]) -> Result<()> {
+    pub(crate) fn provider_text(&self) -> Result<Option<&str>> {
+        match &*self.file {
+            Loaded::Missing => Ok(None),
+            Loaded::Present(raw, _) => Ok(Some(raw.text.as_str())),
+            Loaded::Failed(error) => Err(error.clone()),
+        }
+    }
+
+    pub(crate) fn prepare_provider(&self, edits: &[(Vec<String>, Option<String>)]) -> Result<String> {
         self.assert_unchanged()?;
         if self.kind != Kind::Settings || !matches!(self.scope, Scope::User | Scope::Local) || !self.writable() {
-            return Err(Error::new("blocked", "Apply a provider to writable user or project-local settings only."));
+            return Err(Error::new("blocked", "Use a writable user or project-local settings file."));
         }
-        let (loaded, before, base) = match &*self.file {
-            Loaded::Present(raw, value) => (Some(raw), Some(value), raw.text.as_str()),
-            Loaded::Missing => (None, None, "{}\n"),
+        let (before, base) = match &*self.file {
+            Loaded::Present(raw, value) => (Some(value), raw.text.as_str()),
+            Loaded::Missing => (None, "{}\n"),
             Loaded::Failed(error) => return Err(error.clone()),
         };
         let mut text = Cow::Borrowed(base);
@@ -141,7 +149,16 @@ impl Document {
         }
         let updated = disk::parse_object(&text)?;
         schema::validate_update(before.unwrap_or(&json!({})), &updated, self.scope)?;
-        disk::store_private(&self.path, loaded, &text)
+        Ok(text.into_owned())
+    }
+
+    pub(crate) fn save_provider(&self, text: &str) -> Result<()> {
+        let loaded = match &*self.file {
+            Loaded::Present(raw, _) => Some(raw),
+            Loaded::Missing => None,
+            Loaded::Failed(error) => return Err(error.clone()),
+        };
+        disk::store_private(&self.path, loaded, text)
     }
 
     pub(crate) fn save(&self, path: &[String], edit: Edit<'_>) -> Result<()> {
