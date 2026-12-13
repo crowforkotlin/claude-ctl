@@ -1,6 +1,6 @@
 # Maintainer: crowforkotlin <crowforkotlin@gmail.com>
 pkgname=claude-ctl
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc='Desktop GUI for editing native Claude Code configuration files'
 arch=('x86_64' 'aarch64')
