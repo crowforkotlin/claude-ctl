@@ -89,6 +89,15 @@ jobs:
       image: archlinux:base-devel
       options: --user root
     steps:
+      - name: 检查 AUR 发布密钥
+        env:
+          AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
+        run: |
+          [ -n "$AUR_SSH_KEY" ] || {
+            printf '%s\n' '::error::请配置已在 AUR 账户登记公钥所对应的 AUR_SSH_KEY 私钥'
+            exit 1
+          }
+
       # 必须用 -Syu 而不是 -Sy：`-Sy` 是部分升级，镜像里的 openssl 4.x 会与
       # 基础镜像中依赖 libcrypto.so=3-64 的 curl/pacman/sudo 冲突，导致事务无法解析。
       - name: 安装容器内依赖
@@ -106,15 +115,16 @@ jobs:
           # makepkg 拒绝以 root 运行，连 --printsrcinfo 也不例外
           useradd -m builder
           chown -R builder:builder "$GITHUB_WORKSPACE"
-          install -d -o builder -g builder -m700 /home/builder/.ssh
-          printf '%s\n' "$AUR_SSH_KEY" >/home/builder/.ssh/aur
-          chown builder:builder /home/builder/.ssh/aur
-          chmod 600 /home/builder/.ssh/aur
+          builder_home=$(getent passwd builder | cut -d: -f6)
+          install -d -o builder -g builder -m700 "$builder_home/.ssh"
+          printf '%s\n' "$AUR_SSH_KEY" >"$builder_home/.ssh/aur"
+          chown builder:builder "$builder_home/.ssh/aur"
+          chmod 600 "$builder_home/.ssh/aur"
 
       - name: 校验 AUR 密钥与认证
         run: |
           set -euo pipefail
-          key=/home/builder/.ssh/aur
+          key="$(getent passwd builder | cut -d: -f6)/.ssh/aur"
           [ -s "$key" ] || { echo "::error::secret AUR_SSH_KEY 为空或未设置"; exit 1; }
           pub=$(ssh-keygen -y -f "$key" -P '') || {
               echo "::error::AUR_SSH_KEY 不是有效私钥（公钥 / 带口令 / 被截断）"; exit 1; }
@@ -130,7 +140,8 @@ jobs:
       - name: 推送 PKGBUILD 到 AUR
         run: |
           set -euo pipefail
+          key="$(getent passwd builder | cut -d: -f6)/.ssh/aur"
           sudo -u builder -H env \
-            AUR_KEY_FILE=/home/builder/.ssh/aur \
-            GIT_SSH_COMMAND='ssh -i /home/builder/.ssh/aur -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new' \
+            AUR_KEY_FILE="$key" \
+            GIT_SSH_COMMAND="ssh -i \"$key\" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" \
             bash "$GITHUB_WORKSPACE/packaging/aur/publish.sh" "${{ inputs.tag || github.ref_name }}" 1 "${{ matrix.package }}"

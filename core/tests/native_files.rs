@@ -144,6 +144,323 @@ fn settings_patch_only_changes_the_selected_scope_and_preserves_unknown_bytes() 
 }
 
 #[test]
+fn settings_batches_validate_every_edit_before_one_write() {
+    let mut f = Fixture::new(false);
+    let path = f.config.join("settings.json");
+    let original = r#"{ "autoCompactWindow":272000, "env" : { "ANTHROPIC_BASE_URL":"http://127.0.0.1:8080", "ANTHROPIC_AUTH_TOKEN":"fixture-magpie-secret", "CLAUDE_CODE_MAX_CONTEXT_TOKENS":"1000000" }, "future": { "wide":9007199254740993, "sig":1.00e-2 } }"#;
+    put(&path, original);
+    let (generation, _) = f.read();
+    let change = Change::Batch { changes: vec![
+        set(&["autoCompactWindow"], "400000"),
+        set(&["env", "CLAUDE_CODE_MAX_CONTEXT_TOKENS"], r#""512000""#),
+    ] };
+    let saved = f.app.save(generation, "user-settings", &change).unwrap();
+    assert_eq!(get(&path), original.replace("272000", "400000").replace(r#""1000000""#, r#""512000""#));
+    let before = get(&path);
+    let invalid = Change::Batch { changes: vec![
+        set(&["env", "CLAUDE_CODE_MAX_CONTEXT_TOKENS"], r#""200000""#),
+        set(&["autoCompactWindow"], "99999"),
+    ] };
+    assert_eq!(f.app.save(saved.generation, "user-settings", &invalid).err().unwrap().code, "invalidValue");
+    assert_eq!(get(&path), before);
+    let removed = Change::Batch { changes: vec![
+        remove(&["autoCompactWindow"]),
+        remove(&["env", "CLAUDE_CODE_MAX_CONTEXT_TOKENS"]),
+    ] };
+    f.app.save(saved.generation, "user-settings", &removed).unwrap();
+    let data = read_json(&path);
+    assert!(data.get("autoCompactWindow").is_none());
+    assert!(data["env"].get("CLAUDE_CODE_MAX_CONTEXT_TOKENS").is_none());
+    assert_eq!(data["env"]["ANTHROPIC_AUTH_TOKEN"], "fixture-magpie-secret");
+    assert!(get(&path).contains(r#""sig":1.00e-2"#));
+}
+
+#[test]
+fn settings_batches_reject_ambiguous_paths_and_unsupported_shapes() {
+    let mut f = Fixture::new(false);
+    let path = f.config.join("settings.json");
+    let (generation, _) = f.read();
+    let invalid = [
+        Change::Batch { changes: vec![] },
+        Change::Batch { changes: (0..33).map(|index| set(&[&format!("field{index}")], "true")).collect() },
+        Change::Batch { changes: vec![set(&["env"], "{}"), set(&["env", "CLAUDE_CODE_MAX_CONTEXT_TOKENS"], r#""200000""#)] },
+        Change::Batch { changes: vec![set(&["model"], r#""sonnet""#), set(&["model"], r#""opus""#)] },
+        Change::Batch { changes: vec![set(&[], "{}"), set(&["model"], r#""opus""#)] },
+        Change::Batch { changes: vec![Change::Batch { changes: vec![set(&["model"], r#""opus""#)] }] },
+    ];
+    for change in invalid {
+        assert_eq!(f.app.save(generation, "user-settings", &change).err().unwrap().code, "invalidValue");
+        assert!(!path.exists());
+    }
+    let change = Change::Batch { changes: vec![
+        set(&["env", "CLAUDE_CODE_MAX_CONTEXT_TOKENS"], r#""1000000""#),
+        set(&["autoCompactWindow"], "272000"),
+    ] };
+    let saved = f.app.save(generation, "user-settings", &change).unwrap();
+    assert_eq!(read_json(&path)["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "1000000");
+    assert_eq!(read_json(&path)["autoCompactWindow"], 272000);
+    let mcp = Change::Batch { changes: vec![set(&["server"], r#"{"command":"npx"}"#)] };
+    assert_eq!(f.app.save(saved.generation, "user-mcp", &mcp).err().unwrap().code, "blocked");
+}
+
+#[test]
+fn context_preview_reads_magpie_applied_values_without_revealing_credentials() {
+    let mut f = Fixture::new(false);
+    let path = f.config.join("settings.json");
+    let original = r#"{"autoCompactWindow":272000,"env":{"CLAUDE_CODE_MAX_CONTEXT_TOKENS":"1000000","CLAUDE_CODE_AUTO_COMPACT_WINDOW":"400k","CLAUDE_AUTOCOMPACT_PCT_OVERRIDE":"100","CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT":"1","DISABLE_AUTO_COMPACT":"0","ANTHROPIC_AUTH_TOKEN":"fixture-auth-secret","OTHER_CONTEXT":"fixture-private-value"}}"#;
+    put(&path, original);
+    let (generation, snapshot) = f.read();
+    let data = &source(&snapshot, "user-settings")["data"];
+    assert_eq!(data["autoCompactWindow"], 272000);
+    assert_eq!(data["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "1000000");
+    assert_eq!(data["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "400k");
+    assert_eq!(data["env"]["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"], "100");
+    assert_eq!(data["env"]["CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT"], "1");
+    assert_eq!(data["env"]["DISABLE_AUTO_COMPACT"], "0");
+    assert!(!snapshot.to_string().contains("fixture-auth-secret"));
+    assert!(!snapshot.to_string().contains("fixture-private-value"));
+
+    // Magpie or another editor can change the native file while the page is open.
+    let external = original.replace(r#""1000000""#, r#""512000""#);
+    put(&path, &external);
+    let change = Change::Batch { changes: vec![
+        set(&["autoCompactWindow"], "400000"),
+        set(&["env", "CLAUDE_CODE_MAX_CONTEXT_TOKENS"], r#""400000""#),
+    ] };
+    assert_eq!(f.app.save(generation, "user-settings", &change).err().unwrap().code, "conflict");
+    assert_eq!(get(&path), external);
+    let (_, reloaded) = f.read();
+    assert_eq!(source(&reloaded, "user-settings")["data"]["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "512000");
+
+    put(&path, r#"{"env":{"CLAUDE_CODE_MAX_CONTEXT_TOKENS":"fixture-hidden-context-secret","CLAUDE_CODE_AUTO_COMPACT_WINDOW":"fixture-hidden-window-secret","DISABLE_COMPACT":"fixture-hidden-flag-secret"}}"#);
+    let (_, masked) = f.read();
+    assert!(!masked.to_string().contains("fixture-hidden-context-secret"));
+    assert!(!masked.to_string().contains("fixture-hidden-window-secret"));
+    assert!(!masked.to_string().contains("fixture-hidden-flag-secret"));
+}
+
+#[test]
+fn magpie_model_thresholds_are_visible_and_edited_without_replacing_model_settings() {
+    let mut f = Fixture::new(false);
+    let path = f.config.join("settings.json");
+    let original = r#"{ "modelSettings": { "claude-opus-5-5": { "autoCompactWindow":922000, "effortLevel":"xhigh", "future":1.00e-2, "private":"fixture-model-secret" }, "claude-sonnet-5-5": { "autoCompactWindow":400000 }, "claude-haiku-5-5": { "autoCompactWindow":"auto" } }, "env": { "CLAUDE_CODE_MAX_CONTEXT_TOKENS":"1000000", "ANTHROPIC_AUTH_TOKEN":"fixture-route-secret", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE":"80" } }"#;
+    put(&path, original);
+    let (generation, snapshot) = f.read();
+    let models = &source(&snapshot, "user-settings")["data"]["modelSettings"];
+    assert_eq!(models["claude-opus-5-5"]["autoCompactWindow"], 922000);
+    assert_eq!(models["claude-sonnet-5-5"]["autoCompactWindow"], 400000);
+    assert_eq!(models["claude-haiku-5-5"]["autoCompactWindow"], "auto");
+    assert!(source(&snapshot, "user-settings")["data"].get("autoCompactWindow").is_none());
+    assert!(!snapshot.to_string().contains("fixture-model-secret"));
+    assert!(!snapshot.to_string().contains("fixture-route-secret"));
+
+    let saved = f.app.save(generation, "user-settings", &Change::Batch { changes: vec![
+        set(&["modelSettings", "claude-opus-5-5", "autoCompactWindow"], r#""auto""#),
+    ] }).unwrap();
+    assert_eq!(get(&path), original.replace("922000", r#""auto""#));
+    let saved = f.app.save(saved.generation, "user-settings", &Change::Batch { changes: vec![
+        set(&["autoCompactWindow"], "272000"),
+    ] }).unwrap();
+    let actual = read_json(&path);
+    assert_eq!(actual["modelSettings"]["claude-opus-5-5"]["autoCompactWindow"], "auto");
+    assert_eq!(actual["modelSettings"]["claude-sonnet-5-5"]["autoCompactWindow"], 400000);
+    assert_eq!(actual["env"]["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"], "80");
+    assert!(get(&path).contains(r#""future":1.00e-2"#));
+
+    // Numeric full-window declarations use native thresholds, not disable flags.
+    f.app.save(saved.generation, "user-settings", &Change::Batch { changes: vec![
+        set(&["modelSettings", "claude-opus-5-5", "autoCompactWindow"], "1000000"),
+    ] }).unwrap();
+    let actual = read_json(&path);
+    assert_eq!(actual["modelSettings"]["claude-opus-5-5"]["autoCompactWindow"], 1000000);
+    assert!(actual["env"].get("DISABLE_AUTO_COMPACT").is_none());
+    assert!(actual.get("autoCompactEnabled").is_none());
+    assert_eq!(actual["env"]["ANTHROPIC_AUTH_TOKEN"], "fixture-route-secret");
+}
+
+#[test]
+fn legacy_compaction_override_is_removed_in_the_same_batch_as_the_selected_threshold() {
+    let mut f = Fixture::new(false);
+    let path = f.config.join("settings.json");
+    let original = r#"{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"272k","CLAUDE_AUTOCOMPACT_PCT_OVERRIDE":"80","ANTHROPIC_AUTH_TOKEN":"fixture-route"},"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":400000,"effortLevel":"xhigh"},"claude-sonnet-5-5":{"autoCompactWindow":200000}}}"#;
+    put(&path, original);
+    let (generation, _) = f.read();
+    f.app.save(generation, "user-settings", &Change::Batch { changes: vec![
+        set(&["modelSettings", "claude-opus-5-5", "autoCompactWindow"], "512000"),
+        remove(&["env", "CLAUDE_CODE_AUTO_COMPACT_WINDOW"]),
+    ] }).unwrap();
+    let actual = read_json(&path);
+    assert!(actual["env"].get("CLAUDE_CODE_AUTO_COMPACT_WINDOW").is_none());
+    assert_eq!(actual["env"]["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"], "80");
+    assert_eq!(actual["env"]["ANTHROPIC_AUTH_TOKEN"], "fixture-route");
+    assert_eq!(actual["modelSettings"]["claude-opus-5-5"]["autoCompactWindow"], 512000);
+    assert_eq!(actual["modelSettings"]["claude-opus-5-5"]["effortLevel"], "xhigh");
+    assert_eq!(actual["modelSettings"]["claude-sonnet-5-5"]["autoCompactWindow"], 200000);
+}
+
+#[test]
+fn compaction_edit_preserves_unrecognized_unchanged_model_preferences() {
+    let mut f = Fixture::new(false);
+    let path = f.config.join("settings.json");
+    let original = r#"{"modelSettings":{"claude-opus-5-5":{"effortLevel":"future-effort","maxEffortLevel":"future-cap","autoCompactWindow":400000,"future":9007199254740993}}}"#;
+    put(&path, original);
+    let (generation, _) = f.read();
+    let saved = f.app.save(generation, "user-settings", &Change::Batch { changes: vec![
+        set(&["modelSettings", "claude-opus-5-5", "autoCompactWindow"], "512000"),
+    ] }).unwrap();
+    assert_eq!(get(&path), original.replace("400000", "512000"));
+    let before = get(&path);
+    for change in [
+        set(&["modelSettings", "claude-opus-5-5", "effortLevel"], r#""max""#),
+        set(&["modelSettings", "claude-opus-5-5", "maxEffortLevel"], r#""invalid-cap""#),
+        set(&["modelSettings", "claude-opus-5-5", "autoCompactWindow"], "99999"),
+    ] {
+        assert_eq!(f.app.save(saved.generation, "user-settings", &change).err().unwrap().code, "invalidValue");
+        assert_eq!(get(&path), before);
+    }
+}
+
+#[test]
+fn native_model_choices_keep_credentials_and_addresses_out_of_the_response() {
+    let mut f = Fixture::new(false);
+    let path = f.config.join("settings.json");
+    let credential = ["fixture", "native", "718"].join("-");
+    let original = json!({
+        "model": "any/current-v2",
+        "modelPicker": {"options": [
+            {"model": "any/fast#v2", "label": "快速模型"},
+            {"model": "any/current-v2", "label": "Current"},
+            {"model": format!("any/{credential}")},
+            {"model": "any/other", "label": format!("prefix {credential} suffix")}
+        ]},
+        "env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:3210", "ANTHROPIC_AUTH_TOKEN": credential.clone()},
+        "future": 0.01
+    }).to_string();
+    put(&path, &original);
+    let (generation, _) = f.read();
+    let native = serde_json::to_value(f.app.source_models(generation, "user-settings").unwrap()).unwrap();
+    assert_eq!(native["currentModel"], "any/current-v2");
+    assert_eq!(native["canDiscover"], true);
+    assert_eq!(native["connectionSourceId"], "user-settings");
+    assert_eq!(native["models"][0], json!({"id":"any/current-v2","displayName":"Current"}));
+    assert!(native["models"].as_array().unwrap().iter().any(|model| model["id"] == "any/fast#v2" && model["displayName"] == "快速模型"));
+    assert!(!native.to_string().contains(&credential));
+    assert!(!native.to_string().contains("127.0.0.1"));
+    let probe = f.app.prepare_source_model_probe(generation, "user-settings").unwrap();
+    assert_eq!(probe.endpoint.as_str(), "http://127.0.0.1:3210/v1/models?limit=1000");
+    assert!(matches!(probe.auth, Auth::Bearer));
+    assert_eq!(probe.credential, credential);
+    assert_eq!(get(&path), original);
+    assert!(!f.config.join("claude-ctl").exists());
+}
+
+#[test]
+fn native_model_discovery_inherits_only_complete_connections() {
+    let mut f = Fixture::new(false);
+    let user = f.config.join("settings.json");
+    let local = f.project.join(".claude/settings.local.json");
+    let original = r#"{"env":{"ANTHROPIC_BASE_URL":"https://gateway.example.invalid","ANTHROPIC_API_KEY":"fixture-user-key"},"modelPicker":{"options":[{"model":"route/known"}]}}"#;
+    put(&user, original);
+    put(&local, "{}");
+    let (generation, _) = f.read();
+    let native = serde_json::to_value(f.app.source_models(generation, "local-settings").unwrap()).unwrap();
+    assert_eq!(native["connectionSourceId"], "user-settings");
+    assert!(native["models"].as_array().unwrap().iter().any(|model| model["id"] == "route/known"));
+    let probe = f.app.prepare_source_model_probe(generation, "local-settings").unwrap();
+    assert!(matches!(probe.auth, Auth::ApiKey));
+    assert_eq!(probe.credential, "fixture-user-key");
+
+    for partial in [
+        r#"{"env":{"ANTHROPIC_BASE_URL":"https://other.example.invalid"}}"#,
+        r#"{"env":{"ANTHROPIC_AUTH_TOKEN":"fixture-other-token"}}"#,
+        r#"{"apiKeyHelper":"do-not-run-this-command"}"#,
+    ] {
+        put(&local, partial);
+        let (generation, _) = f.read();
+        let native = serde_json::to_value(f.app.source_models(generation, "local-settings").unwrap()).unwrap();
+        assert_eq!(native["canDiscover"], false);
+        assert_eq!(native["issue"]["code"], "modelDiscovery");
+        assert!(!native.to_string().contains("fixture-user-key"));
+        assert_eq!(f.app.prepare_source_model_probe(generation, "local-settings").err().unwrap().code, "modelDiscovery");
+        assert_eq!(get(&local), partial);
+        assert_eq!(get(&user), original);
+    }
+}
+
+#[test]
+fn native_model_probe_rejects_ambiguous_credentials_unsafe_urls_and_stale_files() {
+    let mut f = Fixture::new(false);
+    let path = f.config.join("settings.json");
+    let cases = [
+        (r#"{"env":{"ANTHROPIC_BASE_URL":"https://gateway.example.invalid","ANTHROPIC_AUTH_TOKEN":"fixture-token","ANTHROPIC_API_KEY":"fixture-key"}}"#, "modelDiscovery"),
+        (r#"{"env":{"ANTHROPIC_BASE_URL":"http://remote.example.invalid","ANTHROPIC_AUTH_TOKEN":"fixture-token"}}"#, "providerAddress"),
+        (r#"{"env":{"ANTHROPIC_BASE_URL":"https://gateway.example.invalid","ANTHROPIC_BASE_URL":"https://duplicate.example.invalid","ANTHROPIC_AUTH_TOKEN":"fixture-token"}}"#, "blocked"),
+        (r#"{"env":{"ANTHROPIC_BASE_URL":"https://gateway.example.invalid","ANTHROPIC_AUTH_TOKEN":"fixture-token","CLAUDE_CODE_USE_BEDROCK":"1"}}"#, "modelDiscovery"),
+    ];
+    for (text, code) in cases {
+        put(&path, text);
+        let (generation, _) = f.read();
+        let native = serde_json::to_value(f.app.source_models(generation, "user-settings").unwrap()).unwrap();
+        assert_eq!(native["canDiscover"], false);
+        assert_eq!(native["issue"]["code"], code);
+        assert_eq!(f.app.prepare_source_model_probe(generation, "user-settings").err().unwrap().code, code);
+        assert_eq!(get(&path), text);
+    }
+    put(&path, r#"{"env":{"ANTHROPIC_BASE_URL":"https://gateway.example.invalid","ANTHROPIC_AUTH_TOKEN":"fixture-token"}}"#);
+    let (generation, _) = f.read();
+    put(&path, "{}");
+    assert_eq!(f.app.source_models(generation, "user-settings").err().unwrap().code, "conflict");
+    assert_eq!(f.app.prepare_source_model_probe(generation, "user-settings").err().unwrap().code, "conflict");
+    let (generation, _) = f.read();
+    put(&f.policy.join("managed-settings.json"), r#"{"allowedProviders":["firstParty"]}"#);
+    let native = serde_json::to_value(f.app.source_models(generation, "user-settings").unwrap()).unwrap();
+    assert_eq!(native["canDiscover"], false);
+    assert_eq!(native["issue"]["code"], "conflict");
+    let (generation, _) = f.read();
+    assert_eq!(f.app.prepare_source_model_probe(generation, "user-settings").err().unwrap().code, "modelDiscovery");
+}
+
+#[test]
+fn native_model_choices_are_bounded_and_do_not_read_login_state_as_gateway_credentials() {
+    let mut f = Fixture::new(false);
+    let path = f.config.join("settings.json");
+    let options: Vec<_> = (0..1002).map(|index| json!({"model":format!("model-{index}")})).collect();
+    put(&path, &json!({"modelPicker":{"options":options}}).to_string());
+    put(&f.config.join(".credentials.json"), r#"{"accessToken":"fixture-login-secret"}"#);
+    let (generation, _) = f.read();
+    let native = serde_json::to_value(f.app.source_models(generation, "user-settings").unwrap()).unwrap();
+    assert_eq!(native["models"].as_array().unwrap().len(), 1000);
+    assert_eq!(native["partial"], true);
+    assert_eq!(native["canDiscover"], false);
+    assert!(!native.to_string().contains("fixture-login-secret"));
+    assert_eq!(f.app.source_models(generation, "user-mcp").err().unwrap().code, "blocked");
+}
+
+#[test]
+fn effort_override_supports_max_without_changing_saved_defaults_or_other_environment() {
+    let mut f = Fixture::new(false);
+    let path = f.config.join("settings.json");
+    let original = r#"{"effortLevel":"high","modelSettings":{"claude-opus-5-5":{"effortLevel":"xhigh"}},"env":{"ANTHROPIC_AUTH_TOKEN":"fixture-route","CLAUDE_CODE_MAX_CONTEXT_TOKENS":"1000000"}}"#;
+    put(&path, original);
+    let (generation, _) = f.read();
+    let saved = f.app.save(generation, "user-settings", &set(&["env", "CLAUDE_CODE_EFFORT_LEVEL"], r#""max""#)).unwrap();
+    let snapshot = serde_json::to_value(&saved).unwrap();
+    assert_eq!(source(&snapshot, "user-settings")["data"]["env"]["CLAUDE_CODE_EFFORT_LEVEL"], "max");
+    assert!(!snapshot.to_string().contains("fixture-route"));
+    assert_eq!(read_json(&path)["effortLevel"], "high");
+    assert_eq!(read_json(&path)["modelSettings"]["claude-opus-5-5"]["effortLevel"], "xhigh");
+    for invalid in [
+        set(&["effortLevel"], r#""max""#),
+        set(&["modelSettings", "claude-opus-5-5", "effortLevel"], r#""max""#),
+        set(&["env", "CLAUDE_CODE_EFFORT_LEVEL"], r#""unknown""#),
+    ] {
+        assert_eq!(f.app.save(saved.generation, "user-settings", &invalid).err().unwrap().code, "invalidValue");
+    }
+    f.app.save(saved.generation, "user-settings", &remove(&["env", "CLAUDE_CODE_EFFORT_LEVEL"])).unwrap();
+    assert_eq!(read_json(&path), serde_json::from_str::<Value>(original).unwrap());
+}
+
+#[test]
 fn attribution_changes_one_field_without_revealing_or_replacing_custom_text() {
     let mut f = Fixture::new(false);
     let path = f.config.join("settings.json");

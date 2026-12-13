@@ -98,6 +98,12 @@ export interface ProviderTargetPreview {
 export interface ProviderAddress { baseUrl: string; endpoint: string }
 export interface DiscoveredModel { id: string; displayName?: string; maxInputTokens?: number; maxOutputTokens?: number }
 export interface ModelList { models: DiscoveredModel[]; partial: boolean }
+export interface SourceModels extends ModelList {
+  currentModel: string | null;
+  canDiscover: boolean;
+  connectionSourceId: string | null;
+  issue: { code: string; message: string; path?: string; conflictReason?: string } | null;
+}
 
 export interface Snapshot {
   generation: number;
@@ -118,7 +124,8 @@ export interface Snapshot {
   providers: ProviderCatalogue;
 }
 
-export type Change = { kind: "set" | "append"; path: string[]; json: string } | { kind: "remove"; path: string[] };
+export type FieldChange = { kind: "set" | "append"; path: string[]; json: string } | { kind: "remove"; path: string[] };
+export type Change = FieldChange | { kind: "batch"; changes: FieldChange[] };
 export interface ConfigPageProps {
   snapshot: Snapshot;
   zh: boolean;
@@ -154,6 +161,8 @@ export const api = {
     invoke<Snapshot>("update_provider_target", { generation, sourceId, action }),
   discoverModels: (generation: number, input: { id: string | null; baseUrl: string | null; auth: ProviderAuth; credential: string | null; confirmedEndpoint: string }) =>
     invoke<ModelList>("discover_models", { generation, input }),
+  sourceModels: (generation: number, sourceId: string) => invoke<SourceModels>("source_models", { generation, sourceId }),
+  discoverSourceModels: (generation: number, sourceId: string) => invoke<ModelList>("discover_source_models", { generation, sourceId }),
 };
 
 const conflictMessages: Record<string, string> = {

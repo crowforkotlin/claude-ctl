@@ -161,8 +161,10 @@ impl Document {
         disk::store_private(&self.path, loaded, text)
     }
 
-    pub(crate) fn save(&self, path: &[String], edit: Edit<'_>) -> Result<()> {
-        self.check_path(path)?;
+    pub(crate) fn save(&self, edits: &[(&[String], Edit<'_>)]) -> Result<()> {
+        for (path, _) in edits {
+            self.check_path(path)?;
+        }
         if !self.write_target {
             return Err(Error::new("blocked", "This scope is read-only."));
         }
@@ -178,46 +180,49 @@ impl Document {
                 "This configuration path is not writable.",
             ));
         }
-        if let Edit::Set(raw) | Edit::Append(raw) = edit {
-            let value = schema::parse_entry(raw)?;
-            if self.kind == Kind::Mcp {
-                if !schema::mcp_name(&path[0]) {
-                    return Err(Error::new(
-                        "invalidValue",
-                        "MCP name is reserved or invalid. Use letters, numbers, hyphens, and underscores.",
-                    ));
-                }
-                schema::validate_mcp(&value)?;
-            }
-        }
-        let full = self.full_path(path);
-        let after = if full.is_empty() {
-            match edit {
-                Edit::Set(raw) => {
-                    let mut text = raw.to_string();
-                    if !text.ends_with('\n') {
-                        text.push('\n');
+        let mut after = Cow::Borrowed(base);
+        for &(path, edit) in edits {
+            if let Edit::Set(raw) | Edit::Append(raw) = edit {
+                let value = schema::parse_entry(raw)?;
+                if self.kind == Kind::Mcp {
+                    if !schema::mcp_name(&path[0]) {
+                        return Err(Error::new(
+                            "invalidValue",
+                            "MCP name is reserved or invalid. Use letters, numbers, hyphens, and underscores.",
+                        ));
                     }
-                    text
-                }
-                _ => {
-                    return Err(Error::new(
-                        "blocked",
-                        "Only a JSON object can replace settings.",
-                    ));
+                    schema::validate_mcp(&value)?;
                 }
             }
-        } else {
-            if self.kind == Kind::Mcp && matches!(edit, Edit::Append(_)) {
-                return Err(Error::new("blocked", "Edit a single MCP server by name."));
+            let full = self.full_path(path);
+            after = Cow::Owned(if full.is_empty() {
+                match edit {
+                    Edit::Set(raw) => {
+                        let mut text = raw.to_string();
+                        if !text.ends_with('\n') {
+                            text.push('\n');
+                        }
+                        text
+                    }
+                    _ => {
+                        return Err(Error::new(
+                            "blocked",
+                            "Only a JSON object can replace settings.",
+                        ));
+                    }
+                }
+            } else {
+                if self.kind == Kind::Mcp && matches!(edit, Edit::Append(_)) {
+                    return Err(Error::new("blocked", "Edit a single MCP server by name."));
+                }
+                json_patch::patch(&after, &full, edit)?
+            });
+            if after.len() > disk::MAX_BYTES {
+                return Err(Error::new(
+                    "invalidValue",
+                    "The updated file exceeds the size limit.",
+                ));
             }
-            json_patch::patch(base, &full, edit)?
-        };
-        if after.len() > disk::MAX_BYTES {
-            return Err(Error::new(
-                "invalidValue",
-                "The updated file exceeds the size limit.",
-            ));
         }
         let updated = disk::parse_object(&after)?;
         if self.kind == Kind::Settings {

@@ -246,10 +246,14 @@ export function ProviderModels({ rows, defaultKey, setRows, setDefaultKey, effor
                   <Field label={zh ? "自动压缩阈值" : "Automatic compaction threshold"} hint={zh ? "auto 或至少 100000 tokens；不是上下文容量。" : "Use auto or at least 100000 tokens; this is not context capacity."}>
                     <Input mono value={row.autoCompactWindow} maxLength={16} disabled={disabled} placeholder="auto" onChange={(e) => update({ autoCompactWindow: e.target.value })} />
                   </Field>
-                  <Field label={zh ? "上下文容量备注（tokens）" : "Input capacity note (tokens)"}>
+                  <Field label={zh ? "上下文容量备注（tokens）" : "Input capacity note (tokens)"} hint={zh
+                    ? "仅保存在档案中，不设置模型窗口。Claude 上下文窗口请到「设置」页修改。"
+                    : "Stored only in the profile, not used to set the model window. Configure Claude’s context window on the Settings page."}>
                     <Input mono inputMode="numeric" maxLength={16} value={row.maxInputTokens} disabled={disabled} onChange={(e) => update({ maxInputTokens: e.target.value })} />
                   </Field>
-                  <Field label={zh ? "最大输出备注（tokens）" : "Output capacity note (tokens)"}>
+                  <Field label={zh ? "最大输出备注（tokens）" : "Output capacity note (tokens)"} hint={zh
+                    ? "仅保存在档案中，不设置 Claude Code 或网关的输出上限。"
+                    : "Stored only in the profile; it does not set Claude Code or gateway output limits."}>
                     <Input mono inputMode="numeric" maxLength={16} value={row.maxOutputTokens} disabled={disabled} onChange={(e) => update({ maxOutputTokens: e.target.value })} />
                   </Field>
                   <p className="text-[11px] leading-relaxed text-[var(--color-fg-subtle)] sm:col-span-2">{zh

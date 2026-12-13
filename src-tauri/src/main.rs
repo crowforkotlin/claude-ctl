@@ -3,7 +3,7 @@
 mod gateway;
 
 use claude_ctl_core::{
-    Change, Error, Result, Snapshot, Store,
+    Change, Error, Result, Snapshot, SourceModels, Store,
     providers::{Address, AddressInput, ProbeInput, ProfileChange, TargetAction, TargetPreview},
 };
 use std::sync::Mutex;
@@ -94,6 +94,17 @@ async fn discover_models(state: State<'_, Console>, generation: u64, input: Prob
     gateway::discover(probe).await
 }
 
+#[tauri::command]
+async fn source_models(state: State<'_, Console>, generation: u64, source_id: String) -> Result<SourceModels> {
+    state.with(|store| store.source_models(generation, &source_id))
+}
+
+#[tauri::command]
+async fn discover_source_models(state: State<'_, Console>, generation: u64, source_id: String) -> Result<gateway::ModelList> {
+    let probe = state.with(|store| store.prepare_source_model_probe(generation, &source_id))?;
+    gateway::discover(probe).await
+}
+
 fn main() {
     let launch = std::env::current_dir()
         .map_err(|_| Error::new("unreadable", "Cannot resolve the launch directory."))
@@ -110,7 +121,9 @@ fn main() {
             change_provider,
             preview_provider_target,
             update_provider_target,
-            discover_models
+            discover_models,
+            source_models,
+            discover_source_models
         ])
         .run(tauri::generate_context!())
         .expect("could not start claude-ctl");

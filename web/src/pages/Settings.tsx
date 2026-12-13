@@ -3,6 +3,8 @@ import { RotateCcw } from "lucide-react";
 import { PageContainer } from "../components/shell/PageContainer";
 import { canWriteSettingsFile, ScopeGuide, SourcePicker, SourceSummary } from "../components/config/SourcePicker";
 import { isJsonObject, SettingRow, valueAt } from "../components/config/SettingRow";
+import { ContextSettings, contextMatches } from "../components/config/ContextSettings";
+import { DefaultModelInput } from "../components/config/DefaultModelInput";
 import { Banner, Button, Card, CodeEditor, EmptyState, Field, Input, SearchInput, Segmented, Select } from "../components/ui";
 import { type ConfigPageProps, type Definition, type Source } from "../lib/config";
 
@@ -12,16 +14,19 @@ export function Settings({ snapshot, zh, refresh, save, reveal }: ConfigPageProp
   const [selected, setSelected] = useState("");
   const [mode, setMode] = useState<Mode>("structured");
   const [query, setQuery] = useState("");
+  const [contextModel, setContextModel] = useState({ path: "", name: "" });
   // The backend supplies settings files in precedence order, lowest first.
   const sources = snapshot.sources.filter((source) => source.kind === "settings");
   const source = sources.find((item) => item.id === selected) ?? sources[0];
   const definitions = snapshot.definitions.filter((item) => item.page === "settings" || (source?.scope === "managed" && item.page === "policy"));
-  const filtered = definitions.filter((item) => {
+  const matchesDefinition = (item: Definition) => {
     const term = query.trim().toLowerCase();
     const fields = [item.key, item.label, item.zhLabel, item.description, item.zhDescription];
     if (item.key === "modelSettings") fields.push("modelSettings.effortLevel", "单模型推理强度");
     return fields.some((field) => field.toLowerCase().includes(term));
-  });
+  };
+  const showContext = contextMatches(query) || definitions.some((item) => item.key === "autoCompactWindow" && matchesDefinition(item));
+  const filtered = definitions.filter((item) => item.key !== "autoCompactWindow" && matchesDefinition(item));
   const effortChoices = definitions.find((item) => item.key === "effortLevel")?.choices ?? [];
 
   return (
@@ -52,20 +57,26 @@ export function Settings({ snapshot, zh, refresh, save, reveal }: ConfigPageProp
               </div>
               <div className="section-enter" key={JSON.stringify([source.id, source.path, mode])}>
                 <div key={snapshot.generation}>
-                  {mode === "json" ? <AdvancedJson source={source} zh={zh} save={save} reveal={reveal} /> : filtered.length === 0 ? (
+                  {mode === "json" ? <AdvancedJson source={source} zh={zh} save={save} reveal={reveal} /> : !showContext && filtered.length === 0 ? (
                     <EmptyState title={zh ? "没有匹配的设置" : "No matching settings"}
                       desc={zh ? "可按设置名称、JSON 键名或说明搜索。" : "Search by setting name, JSON key, or description."} />
                   ) : (
-                    <Card flush>
-                      {filtered.map((definition, index) => (
-                        <SettingRow key={definition.key} {...{ definition, index, source, sources, zh, reveal, save }} animate={false}
-                          preview={snapshot.settings.find((item) => item.key === definition.key)}>
-                          {definition.key === "modelSettings" && effortChoices.length > 0 && (
-                            <ModelEffortEditor {...{ source, definition, zh, reveal, save }} choices={effortChoices} />
-                          )}
-                        </SettingRow>
-                      ))}
-                    </Card>
+                    <div className="flex flex-col gap-4">
+                      {showContext && <ContextSettings {...{ source, sources, zh, save }}
+                        initialModel={contextModel.path === source.path ? contextModel.name : ""}
+                        onModelSelect={(name) => setContextModel({ path: source.path, name })} />}
+                      {filtered.length > 0 && <Card flush>
+                        {filtered.map((definition, index) => (
+                          <SettingRow key={definition.key} {...{ definition, index, source, sources, zh, reveal, save }} animate={false}
+                            preview={snapshot.settings.find((item) => item.key === definition.key)}
+                            control={definition.key === "model" ? (state) => <DefaultModelInput {...state} {...{ source, sources, zh }} generation={snapshot.generation} /> : undefined}>
+                            {definition.key === "modelSettings" && effortChoices.length > 0 && (
+                              <ModelEffortEditor {...{ source, definition, zh, reveal, save }} choices={effortChoices} />
+                            )}
+                          </SettingRow>
+                        ))}
+                      </Card>}
+                    </div>
                   )}
                 </div>
               </div>

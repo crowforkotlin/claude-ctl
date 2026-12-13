@@ -191,9 +191,9 @@ function Content({ page, snapshot, error, busy, refreshToken, refresh, choose, o
 
 function SaveConfirmation({ pending, zh, cancel, confirm }: { pending: Pending; zh: boolean; cancel: () => void; confirm: () => void }) {
   const { source, change } = pending;
-  const remove = change.kind === "remove";
+  const changes = change.kind === "batch" ? change.changes : [change];
+  const remove = changes.every((item) => item.kind === "remove");
   const title = remove ? (zh ? "确认删除" : "Confirm deletion") : (zh ? "确认保存" : "Confirm save");
-  const jsonPath = [...source.prefix, ...change.path];
   return (
     <Dialog open title={title} onClose={cancel} footer={
       <>
@@ -205,13 +205,24 @@ function SaveConfirmation({ pending, zh, cancel, confirm }: { pending: Pending; 
     }>
       <div className="flex flex-col gap-3 pb-2">
         <p className="text-[var(--color-fg-muted)]">{remove
-          ? (zh ? "从下列文件删除该条目。不会删除文件本身。" : "Remove this entry from the file below. The file itself will not be deleted.")
-          : (zh ? "只写入下列文件。不会应用到其他作用域。" : "Write only to the file below. Other scopes will not be changed.")}</p>
+          ? (zh ? "从下列文件删除所列字段。不会删除文件本身。" : "Remove the listed fields from the file below. The file itself will not be deleted.")
+          : (zh ? "只修改下列文件中的所列字段。不会应用到其他作用域。" : "Change only the listed fields in the file below. Other scopes will not be changed.")}</p>
+        {change.kind === "batch" && (
+          <p className="text-[12px] text-[var(--color-fg-muted)]">{zh
+            ? "这些字段在一次文件写入中修改；其余环境变量和设置保留。"
+            : "These fields change in a single file write; other environment values and settings are preserved."}</p>
+        )}
         <div className="flex items-start gap-3 rounded-[var(--radius-md)] border border-[var(--color-border)] px-3 py-2.5">
           <Badge>{scopeLabel(source.scope, zh)}</Badge>
           <div className="min-w-0 font-mono [overflow-wrap:anywhere]">
             <p>{source.path}</p>
-            <p className="text-[12px] text-[var(--color-fg-muted)]">{jsonPath.length ? jsonPath.join(" › ") : (zh ? "整个设置 JSON" : "Entire settings JSON")}</p>
+            {changes.map((item, index) => {
+              const path = [...source.prefix, ...item.path];
+              return <p key={index} className="mt-1 text-[12px] text-[var(--color-fg-muted)]">
+                {change.kind === "batch" && <span className="mr-2 font-sans">{item.kind === "remove" ? (zh ? "移除" : "Remove") : (zh ? "写入" : "Set")}</span>}
+                {path.length ? path.join(" › ") : (zh ? "整个设置 JSON" : "Entire settings JSON")}
+              </p>;
+            })}
           </div>
         </div>
         {source.kind === "settings" && source.scope === "local" && source.status === "missing" && (

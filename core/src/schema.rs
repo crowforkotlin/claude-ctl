@@ -57,6 +57,7 @@ const ALL: &[Scope] = &[Scope::User, Scope::Project, Scope::Local, Scope::Manage
 const USER_MANAGED: &[Scope] = &[Scope::User, Scope::Managed];
 const MANAGED: &[Scope] = &[Scope::Managed];
 pub(crate) const EFFORT: &[&str] = &["low", "medium", "high", "xhigh"];
+pub(crate) const EFFORT_OVERRIDE: &[&str] = &["low", "medium", "high", "xhigh", "max", "auto", "unset"];
 const CAPS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
 macro_rules! def {
@@ -79,8 +80,8 @@ pub(crate) static DEFINITIONS: &[Definition] = &[
         ALL,
         Replace,
         Settings,
-        "Model alias or full ID for new sessions. CLI flags and environment can override it.",
-        "新会话使用的模型别名或完整 ID；启动参数和环境变量可能覆盖此值。"
+        "Model alias or full ID for new sessions. Focus the editable picker to read configured entries and request the native gateway model list. No input or prompts are sent. Flags and environment may override this value.",
+        "新会话使用的模型别名或完整 ID。主动聚焦下拉读取已有条目并请求原生网关的模型列表，不发送输入或提示词；启动参数和环境变量可能覆盖此值。"
     ),
     def!(
         "effortLevel",
@@ -93,6 +94,18 @@ pub(crate) static DEFINITIONS: &[Definition] = &[
         Settings,
         "Fallback for models without a per-model value. For newer models, set the user preference under modelSettings.",
         "未设单模型强度时的通用值。较新的模型需在用户级 modelSettings 下配置。"
+    ),
+    def!(
+        "env.CLAUDE_CODE_EFFORT_LEVEL",
+        "Effort override",
+        "推理强度覆盖",
+        Enum,
+        EFFORT_OVERRIDE,
+        ALL,
+        Replace,
+        Settings,
+        "Overrides saved model effort and the fallback, including max where supported. User scope may affect other projects; model and policy caps still apply. auto/unset uses the API default, not the saved preference. Remove this variable to restore saved preferences.",
+        "覆盖单模型和默认推理强度，支持 max；用户范围可能影响其他项目，仍受模型和组织上限限制。auto/unset 使用 API 默认值，不使用已保存强度；移除此变量才恢复配置中的强度。"
     ),
     def!(
         "modelSettings",
@@ -878,13 +891,22 @@ fn validate_models(old: Option<&Value>, value: &Value) -> Result<()> {
         if model.trim().is_empty() || !item.is_object() {
             return Err(invalid("modelSettings", "model names must map to objects"));
         }
-        optional(item, "effortLevel", |v| {
-            v.as_str().is_some_and(|s| EFFORT.contains(&s))
-        })?;
-        optional(item, "maxEffortLevel", |v| {
-            v.as_str().is_some_and(|s| CAPS.contains(&s))
-        })?;
-        optional(item, "autoCompactWindow", valid_compact_window)?;
+        let previous = old.and_then(|models| models.get(model));
+        // Native settings from another tool may contain preferences this schema
+        // does not recognize. Validate only changed fields on a retained model.
+        if previous.and_then(|entry| entry.get("effortLevel")) != item.get("effortLevel") {
+            optional(item, "effortLevel", |v| {
+                v.as_str().is_some_and(|s| EFFORT.contains(&s))
+            })?;
+        }
+        if previous.and_then(|entry| entry.get("maxEffortLevel")) != item.get("maxEffortLevel") {
+            optional(item, "maxEffortLevel", |v| {
+                v.as_str().is_some_and(|s| CAPS.contains(&s))
+            })?;
+        }
+        if previous.and_then(|entry| entry.get("autoCompactWindow")) != item.get("autoCompactWindow") {
+            optional(item, "autoCompactWindow", valid_compact_window)?;
+        }
     }
     Ok(())
 }

@@ -47,7 +47,11 @@ fn masked_tree(value: &Value) -> Value {
     }
 }
 
-fn public_text(text: &str) -> bool {
+pub(crate) fn public_model_id(text: &str) -> bool {
+    crate::providers::valid_model_id(text) && !token_like(text)
+}
+
+pub(crate) fn public_text(text: &str) -> bool {
     text.len() <= 120
         && !token_like(text)
         && text
@@ -55,7 +59,62 @@ fn public_text(text: &str) -> bool {
             .all(|c| c.is_alphanumeric() || "_-. []()|*:/".contains(c))
 }
 
+// Expose only validated context controls and recognized effort overrides from
+// env. Unknown values, credentials, and routing remain masked.
+fn public_setting_env(key: &str, value: &Value) -> bool {
+    let Some(text) = value.as_str() else {
+        return false;
+    };
+    match key {
+        "CLAUDE_CODE_EFFORT_LEVEL" => schema::EFFORT_OVERRIDE.contains(&text),
+        "CLAUDE_CODE_MAX_CONTEXT_TOKENS" => {
+            !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
+                && text.parse::<u64>().is_ok_and(|number| (1..=9_007_199_254_740_991).contains(&number))
+        }
+        "CLAUDE_CODE_AUTO_COMPACT_WINDOW" => {
+            let (number, multiplier) = match text.as_bytes().last() {
+                Some(b'k' | b'K') => (&text[..text.len() - 1], 1_000_u64),
+                Some(b'm' | b'M') => (&text[..text.len() - 1], 1_000_000_u64),
+                _ => (text, 1_u64),
+            };
+            !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+                && number.parse::<u64>().ok().and_then(|number| number.checked_mul(multiplier))
+                    .is_some_and(|number| (100_000..=9_007_199_254_740_991).contains(&number))
+        }
+        "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE" => {
+            !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
+                && text.parse::<u64>().is_ok_and(|number| (1..=100).contains(&number))
+        }
+        "DISABLE_COMPACT" | "DISABLE_AUTO_COMPACT" | "CLAUDE_CODE_DISABLE_1M_CONTEXT"
+        | "CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT" => matches!(text, "0" | "1"),
+        _ => false,
+    }
+}
+
 fn setting_value(def: &schema::Definition, value: &Value) -> Value {
+    if def.key == "env" {
+        return value.as_object().map_or_else(|| masked_tree(value), |fields| {
+            Value::Object(fields.iter().map(|(key, field)| {
+                (key.clone(), if public_setting_env(key, field) { field.clone() } else { masked_tree(field) })
+            }).collect())
+        });
+    }
+    if def.key == "modelSettings" {
+        return value.as_object().map_or_else(|| masked_tree(value), |models| {
+            Value::Object(models.iter().map(|(model, settings)| {
+                let shown = settings.as_object().map_or_else(|| masked_tree(settings), |fields| {
+                    Value::Object(fields.iter().map(|(key, field)| {
+                        (key.clone(), if key == "autoCompactWindow" && schema::valid_compact_window(field) {
+                            field.clone()
+                        } else {
+                            masked_tree(field)
+                        })
+                    }).collect())
+                });
+                (model.clone(), shown)
+            }).collect())
+        });
+    }
     if def.key == "hooks" {
         return value.as_object().map_or_else(|| masked_tree(value), |obj| {
             Value::Object(obj.iter().map(|(event, groups)| {

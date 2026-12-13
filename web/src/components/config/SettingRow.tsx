@@ -35,6 +35,13 @@ function integerValid(text: string, minimum: number) {
   return /^(?:0|[1-9][0-9]*)$/.test(trimmed) && Number.isSafeInteger(value) && value >= minimum;
 }
 
+export interface SettingControl {
+  value: Json | undefined;
+  editable: boolean;
+  busy: boolean;
+  submit: (change: Change) => Promise<void>;
+}
+
 interface RowProps extends Pick<ConfigPageProps, "zh" | "save" | "reveal"> {
   source: Source;
   sources: Source[];
@@ -43,9 +50,10 @@ interface RowProps extends Pick<ConfigPageProps, "zh" | "save" | "reveal"> {
   index: number;
   animate?: boolean;
   children?: ReactNode;
+  control?: (state: SettingControl) => ReactNode;
 }
 
-export function SettingRow({ source, sources, definition, preview, index, animate = true, zh, save, reveal, children }: RowProps) {
+export function SettingRow({ source, sources, definition, preview, index, animate = true, zh, save, reveal, children, control }: RowProps) {
   const path = definition.key.split(".");
   const value = valueAt(source.data ?? undefined, path);
   const configured = value !== undefined;
@@ -167,7 +175,7 @@ export function SettingRow({ source, sources, definition, preview, index, animat
         </div>
 
         <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2 sm:max-w-[55%]">
-          {jsonControl ? (
+          {control && (value === undefined || typeof value === "string") ? control({ value, editable, busy, submit }) : jsonControl ? (
             !json && (editable ? (
               <Button size="sm" variant="tonal" disabled={busy} onClick={() => void openJson()}>
                 {configured ? (zh ? "显示 JSON" : "Reveal JSON") : (zh ? "设置 JSON" : "Set JSON")}
@@ -190,11 +198,15 @@ export function SettingRow({ source, sources, definition, preview, index, animat
             </Select>
           ) : definition.kind === "enum" ? (
             <Select aria-label={label} className="w-[170px]" value={typeof value === "string" ? value : ""} disabled={!editable || busy} onChange={(e) => {
-              if (choices.includes(e.target.value)) void submit({ kind: "set", path, json: JSON.stringify(e.target.value) });
+              if (e.target.value === "" && definition.key === "env.CLAUDE_CODE_EFFORT_LEVEL" && configured) {
+                void submit({ kind: "remove", path });
+              } else if (choices.includes(e.target.value)) void submit({ kind: "set", path, json: JSON.stringify(e.target.value) });
             }}>
-              <option value="" disabled>{zh ? "未设置" : "Not set"}</option>
+              <option value="" disabled={definition.key !== "env.CLAUDE_CODE_EFFORT_LEVEL"}>{definition.key === "env.CLAUDE_CODE_EFFORT_LEVEL"
+                ? (zh ? "不覆盖（移除变量）" : "No override (remove variable)") : (zh ? "未设置" : "Not set")}</option>
               {typeof value === "string" && value !== "" && !choices.includes(value) && <option value={value} disabled>{value}</option>}
-              {choices.map((choice) => <option key={choice} value={choice}>{choice}</option>)}
+              {choices.map((choice) => <option key={choice} value={choice}>{definition.key === "env.CLAUDE_CODE_EFFORT_LEVEL" && (choice === "auto" || choice === "unset")
+                ? `${zh ? "API 默认" : "API default"} (${choice})` : choice}</option>)}
             </Select>
           ) : (
             <div className="flex max-w-full items-center gap-2">

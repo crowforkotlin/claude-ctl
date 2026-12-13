@@ -565,7 +565,7 @@ fn validate_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_credential(credential: &str) -> Result<()> {
+pub(crate) fn validate_credential(credential: &str) -> Result<()> {
     if credential.is_empty() || credential.len() > 8192 || !credential.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(Error::new("providerCredential", "Enter a credential without spaces or control characters (at most 8192 bytes)."));
     }
@@ -586,12 +586,12 @@ fn normalized_base(url: &Url) -> &str {
     url.as_str().trim_end_matches('/')
 }
 
-fn models_endpoint(base: &Url) -> Result<Url> {
+pub(crate) fn models_endpoint(base: &Url) -> Result<Url> {
     Url::parse(&format!("{}/v1/models?limit=1000", normalized_base(base)))
         .map_err(|_| Error::new("providerAddress", "Invalid model-list address."))
 }
 
-fn checked_base(value: &str) -> Result<Url> {
+pub(crate) fn checked_base(value: &str) -> Result<Url> {
     let value = value.trim();
     let error = || Error::new("providerAddress", "Enter an HTTPS base URL without a query, fragment, or credentials. HTTP is allowed only for a loopback IP address.");
     let authority = value.split_once("://").map(|(_, rest)| rest.split('/').next().unwrap_or(""));

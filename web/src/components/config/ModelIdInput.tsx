@@ -26,7 +26,7 @@ function position(anchor: HTMLElement): CSSProperties {
   };
 }
 
-export function ModelIdInput({ value, open, suggestions, canDiscover, taken, onOpen, onClose, onChange, onPick, disabled, zh }: {
+export function ModelIdInput({ value, open, suggestions, canDiscover, taken, onOpen, onClose, onChange, onPick, disabled, zh, hint }: {
   value: string;
   open: boolean;
   suggestions: ModelSuggestions;
@@ -38,6 +38,7 @@ export function ModelIdInput({ value, open, suggestions, canDiscover, taken, onO
   onPick: (model: DiscoveredModel) => void;
   disabled: boolean;
   zh: boolean;
+  hint?: string;
 }) {
   const id = useId();
   const wrapper = useRef<HTMLDivElement>(null);
@@ -127,7 +128,7 @@ export function ModelIdInput({ value, open, suggestions, canDiscover, taken, onO
     }
   }
 
-  const hint = zh ? "点开获取网关建议，或直接输入模型 ID。" : "Open for gateway suggestions, or enter a model ID.";
+  const hintText = hint ?? (zh ? "点开获取网关建议，或直接输入模型 ID。" : "Open for gateway suggestions, or enter a model ID.");
   return (
     <>
       <div ref={wrapper} className="relative">
@@ -153,7 +154,7 @@ export function ModelIdInput({ value, open, suggestions, canDiscover, taken, onO
           <ChevronDown size={14} aria-hidden className={cn("transition-transform motion-reduce:transition-none", expanded && "rotate-180")} />
         </IconButton>
       </div>
-      <span id={`${id}-hint`} className="text-[11px] leading-snug text-[var(--color-fg-subtle)]">{hint}</span>
+      <span id={`${id}-hint`} className="text-[11px] leading-snug text-[var(--color-fg-subtle)]">{hintText}</span>
       {expanded && placement && createPortal(
         <div ref={popup} style={placement} className="menu-in glass-strong fixed z-[60] overflow-y-auto overscroll-contain rounded-[var(--radius-md)] p-1.5">
           {suggestions.kind === "loading" && <p role="status" className="flex min-h-10 items-center gap-2 px-3 py-2 text-[12px] text-[var(--color-fg-muted)]">

@@ -1,5 +1,6 @@
 mod disk;
 mod json_patch;
+mod models;
 mod paths;
 mod preview;
 pub mod providers;
@@ -16,6 +17,7 @@ use view::View;
 pub const SUPPORTED_CLI: &str = "2.1.345";
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 pub use view::Snapshot;
+pub use models::SourceModels;
 
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -91,14 +93,34 @@ pub enum Change {
     Set { path: Vec<String>, json: String },
     Append { path: Vec<String>, json: String },
     Remove { path: Vec<String> },
+    Batch { changes: Vec<Change> },
 }
 
 impl Change {
-    fn parts(&self) -> (&[String], json_patch::Edit<'_>) {
+    fn parts(&self) -> Result<(&[String], json_patch::Edit<'_>)> {
         match self {
-            Self::Set { path, json } => (path, json_patch::Edit::Set(json)),
-            Self::Append { path, json } => (path, json_patch::Edit::Append(json)),
-            Self::Remove { path } => (path, json_patch::Edit::Remove),
+            Self::Set { path, json } => Ok((path, json_patch::Edit::Set(json))),
+            Self::Append { path, json } => Ok((path, json_patch::Edit::Append(json))),
+            Self::Remove { path } => Ok((path, json_patch::Edit::Remove)),
+            Self::Batch { .. } => Err(Error::new("invalidValue", "Nested settings batches are not supported.")),
+        }
+    }
+
+    fn edits(&self) -> Result<Vec<(&[String], json_patch::Edit<'_>)>> {
+        match self {
+            Self::Batch { changes } => {
+                if changes.is_empty() || changes.len() > 32 {
+                    return Err(Error::new("invalidValue", "A settings batch must contain 1 to 32 field edits."));
+                }
+                let edits = changes.iter().map(Self::parts).collect::<Result<Vec<_>>>()?;
+                for (index, (path, _)) in edits.iter().enumerate() {
+                    if path.is_empty() || edits[..index].iter().any(|(other, _)| path.starts_with(other) || other.starts_with(path)) {
+                        return Err(Error::new("invalidValue", "Settings batches require distinct, non-overlapping field paths."));
+                    }
+                }
+                Ok(edits)
+            }
+            _ => Ok(vec![self.parts()?]),
         }
     }
 }
@@ -175,8 +197,11 @@ impl Store {
         let view = self.view(generation)?;
         let doc = view.document(source_id)?;
         let project = self.unchanged_project(view)?;
-        let (path, edit) = change.parts();
-        doc.save(path, edit)?;
+        let edits = change.edits()?;
+        if matches!(change, Change::Batch { .. }) && doc.kind != Kind::Settings {
+            return Err(Error::new("blocked", "Batches are supported only for settings files."));
+        }
+        doc.save(&edits).map_err(|error| error.at(&doc.path))?;
         Ok(self.load(project))
     }
 
@@ -225,6 +250,33 @@ impl Store {
 
     pub fn prepare_provider_probe(&self, generation: u64, input: providers::ProbeInput) -> Result<providers::Probe> {
         self.view(generation)?.providers.prepare_probe(input)
+    }
+
+    pub fn source_models(&self, generation: u64, source_id: &str) -> Result<SourceModels> {
+        let view = self.view(generation)?;
+        let project = self.unchanged_project(view)?;
+        models::catalogue(view, view.document(source_id)?, self.model_probe_policy(view, &project))
+    }
+
+    pub fn prepare_source_model_probe(&self, generation: u64, source_id: &str) -> Result<providers::Probe> {
+        let view = self.view(generation)?;
+        let project = self.unchanged_project(view)?;
+        self.model_probe_policy(view, &project)?;
+        models::prepare(view, view.document(source_id)?)
+    }
+
+    fn model_probe_policy(&self, view: &View, project: &paths::Project) -> Result<()> {
+        if project.git_unknown {
+            return Err(Error::new("modelDiscovery", "Cannot confirm the project settings paths. No model request was sent.").at(&project.launch));
+        }
+        let (managed, complete) = self.roots.managed_settings();
+        if !complete || !view.managed_directory_read {
+            return Err(Error::new("modelDiscovery", "Cannot read the managed settings directory. No model request was sent.").at(&self.roots.policy));
+        }
+        if view.settings().filter(|doc| doc.scope == Scope::Managed).map(|doc| &doc.path).ne(managed.iter()) {
+            return Err(Error::conflict_because(ConflictReason::ManagedInventory).at(&self.roots.policy));
+        }
+        Ok(())
     }
 
     fn unchanged_project(&self, view: &View) -> Result<paths::Project> {
