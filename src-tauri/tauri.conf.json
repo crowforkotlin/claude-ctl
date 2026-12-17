@@ -1,13 +1,13 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "claude-ctl",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "identifier": "dev.claude-ctl.desktop",
   "build": {
     "frontendDist": "../dist",
     "devUrl": "http://127.0.0.1:1420",
-    "beforeDevCommand": { "script": "bun run dev", "cwd": "../web" },
-    "beforeBuildCommand": { "script": "bun run build", "cwd": "../web" }
+    "beforeDevCommand": { "script": "npm run dev", "cwd": "../web" },
+    "beforeBuildCommand": { "script": "npm run build", "cwd": "../web" }
   },
   "app": {
     "windows": [{

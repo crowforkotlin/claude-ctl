@@ -1,5 +1,7 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { applyAppearance, loadAppearance, paletteById, reveal, type Point } from "../../lib/appearance";
+import { flushSync } from "react-dom";
+import { invoke } from "@tauri-apps/api/core";
+import { applyAppearance, loadAppearance, paletteById, reveal, setViewTransitionsEnabled, type Point } from "../../lib/appearance";
 import { isShortcut } from "../../lib/chord";
 import { LocaleContext, LOCALE_LABEL, loadLocale, strings, type Locale } from "../../lib/i18n";
 import { PALETTES } from "../../lib/palettes";
@@ -40,6 +42,13 @@ export function AppShell({ page, onNavigate, project, onChooseProject, onRefresh
     document.documentElement.lang = locale === "zh" ? "zh-CN" : "en";
   }, [locale]);
 
+  useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    void invoke<boolean>("native_view_transitions")
+      .then(setViewTransitionsEnabled)
+      .catch(() => setViewTransitionsEnabled(true));
+  }, []);
+
   useEffect(() => remember("sidebar", collapsed ? "1" : "0"), [collapsed]);
 
   const setLocale = (value: Locale) => {
@@ -48,12 +57,21 @@ export function AppShell({ page, onNavigate, project, onChooseProject, onRefresh
   };
 
   const setTheme = (value: ThemePref, origin?: Point) => {
-    if (value !== theme) reveal(() => setAppearance((current) => ({ ...current, theme: value })), origin);
+    if (value !== theme) {
+      reveal(
+        () => flushSync(() => setAppearance((current) => ({ ...current, theme: value }))),
+        origin,
+        // Telegram: to dark the new theme grows outward; to light the old theme shrinks inward.
+        value === "dark" ? "expand" : "contract",
+      );
+    }
   };
 
   const setPalette = (id: string, origin?: Point) => {
     const value = paletteById(id).id;
-    if (value !== palette) reveal(() => setAppearance((current) => ({ ...current, palette: value })), origin);
+    if (value !== palette) {
+      reveal(() => flushSync(() => setAppearance((current) => ({ ...current, palette: value }))), origin, "expand");
+    }
   };
 
   const setFont = (value: FontPref) => setAppearance((current) => ({ ...current, font: value }));

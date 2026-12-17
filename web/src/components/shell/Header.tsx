@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Check, ChevronDown, FolderOpen, Globe, Moon, Palette as PaletteIcon, Search, Sun } from "lucide-react";
 import { FONTS, paletteById, type Point } from "../../lib/appearance";
-import { MOD_LABEL } from "../../lib/chord";
+import { MOD_LABEL, shortcutLabel } from "../../lib/chord";
 import { cn } from "../../lib/cn";
 import { LOCALES, LOCALE_LABEL, useLocale, type Locale } from "../../lib/i18n";
 import { PALETTES } from "../../lib/palettes";
@@ -80,11 +81,11 @@ export function Header({
         <Button
           size="sm" onClick={() => { setMenu(null); onOpenPalette(); }}
           aria-label={t.shell.commandPalette} aria-keyshortcuts={MOD_LABEL === "Ctrl" ? "Control+k" : "Meta+k"}
-          className="h-9 gap-2 border-[var(--color-border)] pl-3 pr-2 text-[var(--color-fg-subtle)] hover:bg-[var(--color-hover)] hover:text-[var(--color-fg)]"
+          className="h-9 gap-2 border-[var(--color-border)] pl-3 pr-2 text-[var(--color-fg-muted)] hover:bg-[var(--color-hover)] hover:text-[var(--color-fg)]"
         >
           <Search size={14} />
-          <span className="hidden lg:inline">{t.shell.commandPaletteHint}</span>
-          <Kbd>{MOD_LABEL}K</Kbd>
+          <span className="hidden text-[var(--color-fg-subtle)] lg:inline">{t.shell.commandPaletteHint}</span>
+          <Kbd>{shortcutLabel("K")}</Kbd>
         </Button>
 
         <div className="relative" ref={localeRef}>
@@ -92,19 +93,21 @@ export function Header({
             label={`${t.shell.language}: ${LOCALE_LABEL[locale]}`}
             onClick={() => setMenu((v) => v === "locale" ? null : "locale")}
             active={menu === "locale"} aria-expanded={menu === "locale"}
-            className="h-9 w-9 rounded-full"
+            className="h-9 w-9 border border-[var(--color-border)] hover:bg-[var(--color-hover)] hover:text-[var(--color-fg)]"
           >
             <Globe size={16} />
           </IconButton>
           {menu === "locale" && (
-            <div className="dialog-in glass-strong absolute right-0 top-11 z-50 min-w-[180px] rounded-[var(--radius-lg)] p-1.5">
+            <div className="dialog-in glass-strong absolute right-0 top-11 z-50 min-w-[180px] rounded-[var(--radius-lg)] p-2">
               {LOCALES.map((l) => (
                 <Button
                   key={l} variant="ghost" aria-pressed={locale === l}
                   onClick={() => { onLocale(l); setMenu(null); localeRef.current?.querySelector("button")?.focus(); }}
                   className={cn(
                     "flex h-auto w-full justify-start gap-2 rounded-[var(--radius-sm)] px-2.5 py-2 text-left text-[13px] font-normal",
-                    l === locale ? "text-[var(--color-fg)]" : "text-[var(--color-fg-muted)] hover:bg-[var(--color-hover)]",
+                    l === locale
+                      ? "bg-[var(--m3-secondary-container)] text-[var(--m3-on-secondary-container)]"
+                      : "text-[var(--color-fg-muted)] hover:bg-[var(--color-hover)]",
                   )}
                 >
                   <span className="flex h-4 w-4 items-center justify-center">{l === locale && <Check size={14} />}</span>
@@ -121,7 +124,7 @@ export function Header({
             onClick={() => setMenu((v) => v === "palette" ? null : "palette")}
             className={cn(
               "h-9 gap-1.5 border-[var(--color-border)] px-2.5 text-[var(--color-fg-muted)] hover:bg-[var(--color-hover)]",
-              menu === "palette" && "bg-[var(--color-active)] text-[var(--color-fg)]",
+              menu === "palette" && "bg-[var(--color-accent-soft)] text-[var(--m3-on-primary-container)]",
             )}
           >
             <span className="flex gap-0.5">
@@ -136,7 +139,7 @@ export function Header({
             <ChevronDown size={13} />
           </Button>
           {menu === "palette" && (
-            <div className="dialog-in glass-strong absolute right-0 top-11 z-50 max-h-[calc(100dvh-60px)] w-[248px] overflow-y-auto rounded-[var(--radius-lg)] p-1.5">
+            <div className="dialog-in glass-strong absolute right-0 top-11 z-50 max-h-[calc(100dvh-60px)] w-[248px] overflow-y-auto rounded-[var(--radius-lg)] p-2">
               <div className="flex items-center gap-1.5 px-2 py-1.5 text-[11px] uppercase tracking-wide text-[var(--color-fg-subtle)]">
                 <PaletteIcon size={12} />
                 {t.shell.palette}
@@ -144,10 +147,18 @@ export function Header({
               {PALETTES.map((p, i) => (
                 <Button
                   key={p.id} variant="ghost" aria-pressed={p.id === palette}
-                  onClick={(e) => { onPalette(p.id, clickPoint(e)); setMenu(null); paletteRef.current?.querySelector("button")?.focus(); }}
+                  onClick={(e) => {
+                    const origin = clickPoint(e);
+                    // Close the menu before the reveal snapshots the outgoing frame.
+                    flushSync(() => setMenu(null));
+                    onPalette(p.id, origin);
+                    paletteRef.current?.querySelector("button")?.focus();
+                  }}
                   className={cn(
                     "list-in flex h-auto w-full justify-start gap-2.5 rounded-[var(--radius-sm)] px-2 py-1.5 text-left text-[13px] font-normal",
-                    p.id === palette ? "bg-[var(--color-active)] text-[var(--color-fg)]" : "text-[var(--color-fg-muted)] hover:bg-[var(--color-hover)]",
+                    p.id === palette
+                      ? "bg-[var(--m3-secondary-container)] text-[var(--m3-on-secondary-container)]"
+                      : "text-[var(--color-fg-muted)] hover:bg-[var(--color-hover)]",
                   )}
                   style={{ ["--list-index" as string]: i }}
                 >
@@ -164,7 +175,12 @@ export function Header({
               {FONTS.map((f) => (
                 <Button
                   key={f} variant="ghost" aria-pressed={f === font}
-                  className="flex h-8 w-full justify-start gap-2 rounded-[var(--radius-sm)] px-2 text-left text-[13px] font-normal"
+                  className={cn(
+                    "flex h-8 w-full justify-start gap-2 rounded-[var(--radius-sm)] px-2 text-left text-[13px] font-normal",
+                    f === font
+                      ? "bg-[var(--m3-secondary-container)] text-[var(--m3-on-secondary-container)]"
+                      : "text-[var(--color-fg-muted)] hover:bg-[var(--color-hover)]",
+                  )}
                   onClick={() => { onFont(f); setMenu(null); paletteRef.current?.querySelector("button")?.focus(); }}
                 >
                   <span className="flex h-4 w-4 items-center justify-center">{f === font && <Check size={14} />}</span>
@@ -176,7 +192,8 @@ export function Header({
         </div>
 
         <IconButton
-          label={themeLabel} className="relative h-9 w-9"
+          label={themeLabel}
+          className="h-9 w-9 border border-[var(--color-border)] hover:bg-[var(--color-hover)] hover:text-[var(--color-fg)]"
           onClick={(e) => onTheme(theme === "dark" ? "light" : "dark", clickPoint(e))}
         >
           {([["light", Sun], ["dark", Moon]] as const).map(([key, Glyph]) => (

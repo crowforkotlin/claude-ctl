@@ -177,7 +177,7 @@ export function ModelIdInput({ value, open, suggestions, canDiscover, taken, onO
               return (
                 <button key={option.id} id={optionId(i)} type="button" tabIndex={-1} role="option" aria-selected={selected} disabled={unavailable}
                   className={cn("flex w-full min-w-0 items-center gap-2 rounded-[var(--radius-sm)] px-3 py-2 text-left text-[12px] transition-colors duration-[var(--dur-short)]",
-                    unavailable ? "cursor-not-allowed opacity-40" : "hover:bg-[var(--color-hover)]", i === index && "bg-[var(--color-hover)]")}
+                    unavailable ? "cursor-not-allowed opacity-40" : "hover:bg-[var(--color-hover)]", i === index && "bg-[var(--color-hover)]", selected && "text-[var(--color-accent)]")}
                   onPointerDown={(event) => event.preventDefault()} onMouseDown={(event) => event.preventDefault()}
                   onPointerMove={() => { if (!unavailable) setActive(option.id); }} onClick={() => pick(option)}>
                   <span className="flex w-4 shrink-0 justify-center">{selected && <Check size={15} aria-hidden />}</span>

@@ -2,6 +2,7 @@ fn main() {
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "inspect_config",
+            "native_view_transitions",
             "choose_project",
             "reveal_config",
             "save_config",

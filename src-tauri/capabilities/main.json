@@ -3,7 +3,7 @@
   "description": "The bundled main window can edit selected configuration and provider profiles, and request a gateway model list.",
   "windows": ["main"],
   "permissions": [
-    "allow-inspect-config", "allow-choose-project", "allow-reveal-config", "allow-save-config",
+    "allow-inspect-config", "allow-native-view-transitions", "allow-choose-project", "allow-reveal-config", "allow-save-config",
     "allow-provider-address", "allow-change-provider", "allow-preview-provider-target", "allow-update-provider-target", "allow-discover-models"
   ]
 }

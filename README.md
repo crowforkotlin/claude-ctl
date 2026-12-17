@@ -6,12 +6,12 @@ Claude Code 原生配置的桌面编辑器。使用 Tauri、React 和 TypeScript
 
 ## 启动
 
-需要 Rust 与 Cargo（本次使用 Rust/Cargo 1.97 工具链）、Bun 和 Tauri CLI 2.x，以及 [Tauri 平台依赖](https://v2.tauri.app/start/prerequisites/)。Linux 桌面需要 GTK 3、WebKitGTK 4.1；本次在 Arch Linux 验证。若尚未安装 Tauri CLI，可用 `cargo install tauri-cli --version 2.11.4 --locked`。
+需要 Rust 与 Cargo（本次使用 Rust/Cargo 1.97 工具链）、Node.js 20.19+（含 npm）和 Tauri CLI 2.x，以及 [Tauri 平台依赖](https://v2.tauri.app/start/prerequisites/)。Linux 桌面需要 GTK 3、WebKitGTK 4.1；本次在 Arch Linux 验证。若尚未安装 Tauri CLI，可用 `cargo install tauri-cli --version 2.11.4 --locked`。
 
 在 `claude-ctl` 根目录构建包含前端资源的本地程序，不生成安装包：
 
 ```bash
-(cd web && bun install --frozen-lockfile)
+(cd web && npm ci)
 cargo tauri build --debug --no-bundle
 ./target/debug/claude-ctl
 ```
@@ -114,7 +114,7 @@ Magpie 的「默认窗口」和「完整窗口」都可能移除它拥有的最�
 ## 验证
 
 ```bash
-(cd web && bun run check)
+(cd web && npm run check)
 cargo test --locked -p claude-ctl-core
 cargo test --locked -p claude-ctl gateway::tests
 bash scripts/check-desktop.sh

@@ -2,7 +2,7 @@
 //
 // The scheme is generated here, at build time, so the app ships static CSS
 // variables instead of a colour-science runtime dependency. Re-run with:
-//   cd web && bun run gen:palettes
+//   cd web && npm run gen:palettes
 //
 // The teal preset uses Evilo's curated roles. The other presets use
 // `SchemeTonalSpot`, so switching them changes the hue family without changing

@@ -28,6 +28,30 @@ async fn inspect_config(state: State<'_, Console>) -> Result<Snapshot> {
 }
 
 #[tauri::command]
+fn native_view_transitions() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        // WebKitGTK 2.54 hangs inside document.startViewTransition when the
+        // DMA-BUF renderer is disabled (the X11 software fallback); use the
+        // CSS fallback there instead.
+        let disabled = |name: &str| {
+            std::env::var(name)
+                .map(|value| {
+                    !value.is_empty()
+                        && value != "0"
+                        && !value.eq_ignore_ascii_case("false")
+                })
+                .unwrap_or(false)
+        };
+        !(disabled("WEBKIT_DISABLE_DMABUF_RENDERER") || disabled("WEBKIT_DISABLE_COMPOSITING_MODE"))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        true
+    }
+}
+
+#[tauri::command]
 async fn choose_project(app: AppHandle, state: State<'_, Console>) -> Result<Option<Snapshot>> {
     let start = state.with(|store| Ok(store.project().to_path_buf()))?;
     let Some(path) = app
@@ -114,6 +138,7 @@ fn main() {
         .manage(Console(Mutex::new(launch)))
         .invoke_handler(tauri::generate_handler![
             inspect_config,
+            native_view_transitions,
             choose_project,
             reveal_config,
             save_config,

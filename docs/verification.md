@@ -4,7 +4,7 @@
 
 ## 2026-12-13 原生模型与上下文变更
 
-- `bun --cwd=/mnt/hdd/develop/github/claude-ctl/web run check`：通过，`tsc --noEmit` 没有报告错误。
+- `cd web && npm run check`：通过，`tsc --noEmit` 没有报告错误。
 - `cargo test --locked -p claude-ctl-core`：通过，3 项单元测试和 46 项原生文件测试，共 49 项；覆盖批量写入、Magpie 形状的通用／单模型压缩配置、未知偏好保留、原生网关模型发现准备、认证不返回前端、部分连接与组织策略拒绝、外部修改，以及独立的 max 推理覆盖。
 - 未运行窗口、截图或真实网关探测。这些测试只在临时配置中检查读取和请求准备，不发送模型列表请求；下拉布局、键盘交互和运行中 Claude Code 采用设置的时机未验证。
 

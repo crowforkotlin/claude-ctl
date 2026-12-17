@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { cn } from "../../lib/cn";
 import { useLocale } from "../../lib/i18n";
 import { Button, Input, Kbd } from "../ui";
@@ -18,7 +19,8 @@ export function CommandPalette({ commands, onClose }: { commands: Command[]; onC
   const run = (index: number) => {
     const item = results[index];
     if (!item) return;
-    onClose();
+    // Commit the closed palette first so a reveal command does not capture the dialog.
+    flushSync(onClose);
     item.run();
   };
 
@@ -67,7 +69,7 @@ export function CommandPalette({ commands, onClose }: { commands: Command[]; onC
         {results.length === 0 && (
           <div role="status" className="px-3 py-6 text-center text-[12px] text-[var(--color-fg-subtle)]">{t.shell.noResults}</div>
         )}
-        <div id={listId} role="listbox" aria-label={t.shell.commandPalette} className="min-h-0 flex-1 overflow-y-auto p-1">
+        <div id={listId} role="listbox" aria-label={t.shell.commandPalette} className="min-h-0 flex-1 overflow-y-auto p-1.5">
           {results.map((item, i) => (
             <div key={item.id} role="presentation" ref={i === active ? (el) => { activeRef.current = el?.querySelector("button") ?? null; } : undefined}>
               <Button
@@ -77,7 +79,9 @@ export function CommandPalette({ commands, onClose }: { commands: Command[]; onC
                 onClick={() => run(i)}
                 className={cn(
                   "flex h-[34px] w-full justify-start gap-3 rounded-[var(--radius-md)] px-3 text-left text-[13px] font-normal",
-                  i === active ? "bg-[var(--color-hover)] text-[var(--color-fg)]" : "text-[var(--color-fg-muted)]",
+                  i === active
+                    ? "bg-[var(--m3-secondary-container)] text-[var(--m3-on-secondary-container)]"
+                    : "text-[var(--color-fg-muted)]",
                 )}
               >
                 <span className="min-w-0 flex-1 truncate">{item.label}</span>

@@ -352,7 +352,7 @@ dependencies = [
 
 [[package]]
 name = "claude-ctl"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "claude-ctl-core",
  "reqwest 0.12.28",
@@ -365,7 +365,7 @@ dependencies = [
 
 [[package]]
 name = "claude-ctl-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "libc",
  "serde",

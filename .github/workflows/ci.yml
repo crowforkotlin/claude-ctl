@@ -11,9 +11,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
         with:
-          bun-version: latest
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
 
       - name: Install Linux dependencies
         run: |
@@ -32,10 +34,10 @@ jobs:
           workspaces: ". -> target"
 
       - name: Install frontend dependencies
-        run: cd web && bun install --frozen-lockfile
+        run: cd web && npm ci
 
       - name: Build frontend
-        run: cd web && bun run build
+        run: cd web && npm run build
 
       - name: Test core
         run: cargo test --locked -p claude-ctl-core

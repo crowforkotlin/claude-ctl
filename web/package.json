@@ -6,7 +6,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "check": "tsc --noEmit",
-    "gen:palettes": "bun scripts/gen-palettes.mjs"
+    "gen:palettes": "node scripts/gen-palettes.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "2.13.0",
